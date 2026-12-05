@@ -188,7 +188,7 @@ class ConsumerInitTests(unittest.TestCase):
             record = onboarding_binding(cfd, pfd)
             path = publisher / consumer_init.ONBOARDING_RECORD
             with self.assertRaisesRegex(ContractError, "CONSUMER_APPLY_BINDING_SCHEMA"):
-                consumer_init._write_onboarding_binding(cfd, pfd, record | {"rawPath": "/Users/private"})
+                consumer_init._write_onboarding_binding(cfd, pfd, record | {"rawPath": str(consumer)})
             self.assertFalse(path.exists())
             incomplete = b'{"schema":'
             path.write_bytes(incomplete)
