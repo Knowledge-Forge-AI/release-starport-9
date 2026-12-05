@@ -3,7 +3,9 @@ from copy import deepcopy
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import signal
 import stat
 import tarfile
 import tempfile
@@ -416,6 +418,76 @@ class PythonCliReleaseTests(unittest.TestCase):
                 apply()
         self.assertEqual(target.read_bytes(), b"# created during apply")
         self.assertEqual(set((tap / "Formula").iterdir()), {target, neighbor})
+
+        link = os.link
+        for linked in (False, True):
+            with self.subTest(linked=linked):
+                tap = root / f"interrupted-tap-{linked}"
+                (tap / "Formula").mkdir(parents=True)
+                target = tap / path
+                neighbor = tap / "Formula/another.rb"
+                neighbor.write_bytes(b"# unrelated formula\n")
+                reviewed_target = apply(dry_run=True)["tapTargetSha256"]
+
+                def interrupt(*args, **kwargs):
+                    if linked:
+                        link(*args, **kwargs)
+                    os.kill(os.getpid(), signal.SIGKILL)
+
+                pid = os.fork()
+                if pid == 0:
+                    try:
+                        with patch("rs9.installed_homebrew.os.link", side_effect=interrupt):
+                            apply(expected_tap_target_sha256=reviewed_target)
+                    finally:
+                        os._exit(1)
+                _, status = os.waitpid(pid, 0)
+                self.assertEqual(os.waitstatus_to_exitcode(status), -signal.SIGKILL)
+                self.assertEqual(target.exists(), linked)
+                staged, = set((tap / "Formula").iterdir()) - {neighbor, target}
+                before_preview = {item: (item.stat().st_ino, item.read_bytes()) for item in (tap / "Formula").iterdir()}
+                self.assertEqual(apply(dry_run=True)["status"], "resume")
+                self.assertEqual({item: (item.stat().st_ino, item.read_bytes()) for item in (tap / "Formula").iterdir()}, before_preview)
+                if not linked:
+                    import fcntl
+
+                    fd = os.open(tap / "Formula", os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        with self.assertRaisesRegex(ContractError, "HOMEBREW_TAP_BUSY"):
+                            apply(expected_tap_target_sha256=reviewed_target)
+                        self.assertTrue(staged.exists())
+                        self.assertEqual(staged.read_bytes(), desired)
+                    finally:
+                        os.close(fd)
+
+                    staged.write_bytes(b"# unrelated bytes at the reserved name\n")
+                    with self.assertRaisesRegex(ContractError, "HOMEBREW_TAP_CHANGED"):
+                        apply(expected_tap_target_sha256=reviewed_target)
+                    self.assertEqual(staged.read_bytes(), b"# unrelated bytes at the reserved name\n")
+                    self.assertFalse(target.exists())
+                    partial = desired[:len(desired) // 2]
+                    staged.write_bytes(partial)
+                    staged.chmod(0o600)
+                    for options in ({"dry_run": True}, {}):
+                        with self.assertRaisesRegex(ContractError, "HOMEBREW_TAP_CHANGED"):
+                            apply(**options)
+                    self.assertEqual(staged.read_bytes(), partial)
+                    self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o600)
+                    self.assertFalse(target.exists())
+                    staged.write_bytes(desired)
+                    staged.chmod(0o644)
+                else:
+                    inode = target.stat().st_ino
+                self.assertEqual(apply(expected_tap_target_sha256=reviewed_target)["status"], "recovered")
+                if linked:
+                    self.assertEqual(target.stat().st_ino, inode)
+                self.assertFalse(staged.exists())
+                self.assertEqual(target.read_bytes(), desired)
+                before_repeat = target.stat()
+                self.assertEqual(apply()["status"], "noop")
+                self.assertEqual(target.stat(), before_repeat)
+                self.assertEqual(neighbor.read_bytes(), b"# unrelated formula\n")
 
     def test_tagged_contract_admission_rejects_legacy_or_unknown_layout(self):
         root = self.fixture()

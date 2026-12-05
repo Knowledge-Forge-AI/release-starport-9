@@ -16,12 +16,12 @@ MODULES = (
     "bootstrap_binding",
     "instance", "normalizer", "project", "releases", "security", "spdx", "validator",
     "instance_github", "instance_github_apply", "github_reader", "github_writer",
-    "remote_journal", "instance_github_resume", "engine_binding", "github_cli",
+    "remote_journal", "instance_github_resume", "engine_binding", "github_cli", "consumer_init",
     "homebrew_renderer", "installed_homebrew", "provision_cli", "instance_provision",
     "provision_journal", "github_provision_reader", "instance_github_bootstrap",
     "github_provision",
     "archives", "command_policies", "github", "python_cli_release", "release_core",
-    "scratch", "tf_pypi_archive", "wheel_evidence",
+    "scratch", "tf_pypi_archive", "wheel_evidence", "historical_homebrew",
 )
 RESOURCES = ("README.md", "consumer/project.toml", "consumer/releases.toml")
 INSTANCE_RESOURCES = (

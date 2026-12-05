@@ -109,6 +109,24 @@ def _add_json_option(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_consumer_contract_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("project", metavar="PROJECT")
+    parser.add_argument("--id", dest="consumer_id", required=True)
+    parser.add_argument("--name", required=True)
+    parser.add_argument("--repository", required=True)
+    parser.add_argument("--summary", required=True)
+    parser.add_argument("--license", dest="license_expression", required=True)
+    parser.add_argument("--license-file", dest="license_files", action="append", required=True)
+    parser.add_argument("--command", dest="entry_point", required=True)
+    parser.add_argument("--python", dest="python_constraint", required=True,
+                        choices=(">=3.11", ">=3.12", ">=3.13", ">=3.14"))
+    parser.add_argument("--distribution", required=True)
+    parser.add_argument("--package", required=True)
+    parser.add_argument("--destinations", metavar="FILE", required=True)
+    parser.add_argument("--destination", required=True)
+    parser.add_argument("--version", dest="release_version", required=True)
+
+
 def _add_instance_plan_inputs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("publisher_root", metavar="PUBLISHER_ROOT")
     parser.add_argument("--consumer", dest="consumer_id", metavar="CONSUMER_ID", required=True)
@@ -183,9 +201,46 @@ def _build_parser() -> argparse.ArgumentParser:
     intent.add_argument("--version", dest="release_version", metavar="RELEASE_VERSION", required=True)
     _add_json_option(intent)
 
+    consumer = commands.add_parser("consumer", help="initialize a consumer or inspect its publisher registration")
+    _add_json_option(consumer)
+    consumer_commands = consumer.add_subparsers(dest="consumer_command", parser_class=_ArgumentParser)
+    consumer_init = consumer_commands.add_parser(
+        "init", help="validate and create a local Python Homebrew consumer contract",
+    )
+    _add_consumer_contract_arguments(consumer_init)
+    consumer_init.add_argument("--dry-run", action="store_true")
+    consumer_init.add_argument("--resume", action="store_true", help="complete an exact partial contract")
+    _add_json_option(consumer_init)
+    consumer_plan = consumer_commands.add_parser(
+        "plan", help="preview local Homebrew consumer setup and publisher registration",
+    )
+    _add_consumer_contract_arguments(consumer_plan)
+    consumer_plan.add_argument("--publisher", metavar="PUBLISHER_ROOT", required=True)
+    _add_json_option(consumer_plan)
+    consumer_apply = consumer_commands.add_parser(
+        "apply", help="apply a reviewed local consumer and publisher plan",
+    )
+    _add_consumer_contract_arguments(consumer_apply)
+    consumer_apply.add_argument("--publisher", metavar="PUBLISHER_ROOT", required=True)
+    consumer_apply.add_argument("--expect-plan-sha256", required=True, metavar="SHA256")
+    consumer_apply.add_argument("--resume", action="store_true", help="resume an exact retained onboarding binding")
+    _add_json_option(consumer_apply)
+    consumer_doctor = consumer_commands.add_parser(
+        "doctor", help="validate consumer intent and observe its registration without writing",
+    )
+    consumer_doctor.add_argument("project", metavar="PROJECT")
+    consumer_doctor.add_argument("--publisher", dest="publisher_root", metavar="PUBLISHER_ROOT", required=True)
+    consumer_doctor.add_argument("--id", dest="consumer_id", metavar="CONSUMER_ID", required=True)
+    consumer_doctor.add_argument("--destinations", metavar="FILE", required=True)
+    consumer_doctor.add_argument("--destination", dest="destination_id", metavar="DESTINATION_ID", required=True)
+    consumer_doctor.add_argument("--package", dest="package_id", metavar="PACKAGE_ID", required=True)
+    consumer_doctor.add_argument("--engine-wheel", metavar="PATH", help="also observe an exact local registration on GitHub")
+    _add_json_option(consumer_doctor)
+
     release = commands.add_parser("release", help="inspect release evidence")
     _add_json_option(release)
-    inspect = release.add_subparsers(dest="release_command", parser_class=_ArgumentParser).add_parser(
+    release_commands = release.add_subparsers(dest="release_command", parser_class=_ArgumentParser)
+    inspect = release_commands.add_parser(
         "inspect", help="verify a dependency-free Python CLI wheel and source archive",
     )
     inspect.add_argument("repository", metavar="OWNER/REPO")
@@ -200,6 +255,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="capture or require the three exact tagged Homebrew contract files",
     )
     _add_json_option(inspect)
+
+    historical = release_commands.add_parser(
+        "observe-historical-homebrew", help="match retained evidence for the published RS9 0.1.0 formula",
+    )
+    historical.add_argument("--project", type=Path, metavar="DIRECTORY", required=True)
+    historical.add_argument("--destinations", type=Path, metavar="FILE", required=True)
+    historical.add_argument("--evidence", type=Path, metavar="CAPTURE", required=True)
+    historical.add_argument("--formula", type=Path, metavar="FILE", required=True)
+    _add_json_option(historical)
 
     adapter = commands.add_parser(
         "adapter",
@@ -541,7 +605,12 @@ def _contract_error_info(error: BaseException) -> tuple[str, str] | None:
     code = getattr(error, "code", "CONTRACT_REJECTED")
     if not isinstance(code, str) or not code.isascii() or not code.replace("_", "").isalnum():
         code = "CONTRACT_REJECTED"
-    return code, "Contract input rejected."
+    messages = {
+        "CONSUMER_INIT_PARTIAL": "An exact partial consumer contract exists. Preview with --resume --dry-run.",
+        "CONSUMER_INIT_DRIFT": "The consumer contract contains different or unexpected files. Inspect .rs9.",
+        "CONSUMER_INIT_CONFINEMENT": "Could not complete the consumer contract operation. Inspect .rs9.",
+    }
+    return code, messages.get(code, "Contract input rejected.")
 
 
 def _run_doctor() -> dict[str, Any]:
@@ -646,6 +715,93 @@ def _run_instance_register(args: argparse.Namespace) -> dict[str, Any]:
     ))
     if not (args.dry_run and result.get("outcome") in {"ready", "resume"}):
         _require_instance_success(result)
+    return result
+
+
+def _consumer_contract_metadata(args: argparse.Namespace) -> dict[str, Any]:
+    return dict(
+        consumer_id=args.consumer_id, name=args.name, repository=args.repository, summary=args.summary,
+        license_expression=args.license_expression, license_files=args.license_files,
+        command=args.entry_point, python_constraint=args.python_constraint, distribution=args.distribution,
+        package=args.package, destination=args.destination,
+    )
+
+
+def _run_consumer_init(args: argparse.Namespace) -> dict[str, Any]:
+    from rs9.consumer_init import init_homebrew_consumer
+
+    return init_homebrew_consumer(
+        args.project, args.destinations, args.release_version, dry_run=args.dry_run, resume=args.resume,
+        **_consumer_contract_metadata(args),
+    )
+
+
+def _run_consumer_plan(args: argparse.Namespace) -> dict[str, Any]:
+    from rs9.consumer_init import plan_homebrew_consumer
+
+    return plan_homebrew_consumer(
+        args.project, args.publisher, args.destinations, args.release_version,
+        version_provider=distribution_version, **_consumer_contract_metadata(args),
+    )
+
+
+def _run_consumer_apply(args: argparse.Namespace) -> dict[str, Any]:
+    from rs9.consumer_init import apply_homebrew_consumer
+
+    result = apply_homebrew_consumer(
+        args.project, args.publisher, args.destinations, args.release_version,
+        version_provider=distribution_version, expected_plan_sha256=args.expect_plan_sha256, resume=args.resume,
+        **_consumer_contract_metadata(args),
+    )
+    if result["outcome"] == "held":
+        raise _InstanceOperationalFailure(result["error"], "onboarding-held", result)
+    return result
+
+
+def _run_consumer_doctor(args: argparse.Namespace) -> dict[str, Any]:
+    from rs9.errors import ContractError
+    from rs9.instance import INSTANCE_FILE, _registration_path, register_consumer
+
+    version = distribution_version()
+
+    def registration_check() -> dict[str, Any]:
+        return dict(register_consumer(
+            args.publisher_root, consumer_id=args.consumer_id, project=args.project,
+            destinations=args.destinations, destination_id=args.destination_id, package_id=args.package_id,
+            version_provider=lambda: version, dry_run=True,
+        ))
+
+    check = registration_check()
+    local = {
+        "ready": "pending", "resume": "resume-required", "noop": "exact",
+    }.get(check["outcome"], check["outcome"])
+    result: dict[str, Any] = {
+        "schema": "rs9.consumer-doctor.v1alpha1",
+        "consumerId": args.consumer_id,
+        "instanceId": check["instance_id"],
+        "configuration": "validated",
+        "localRegistration": local,
+        "remote": {"registration": "unknown", "publisher": None,
+                   "publisherOutcome": None, "commit": None, "observedAt": None},
+        "qualified": False,
+        "publicationAuthority": False,
+        "publicationEnabled": False,
+    }
+    pending = check.get("pendingTransaction")
+    if pending is not None:
+        result["pendingTransaction"] = pending
+    if args.engine_wheel is not None and local == "exact":
+        from rs9.github_cli import observe_consumer_registration_github_cli
+
+        path = _registration_path(args.consumer_id)
+        desired = {entry["path"]: entry["desired_sha256"] for entry in check["files"]}
+        result["remote"] = observe_consumer_registration_github_cli(
+            args.publisher_root, engine_wheel=args.engine_wheel, instance_id=check["instance_id"],
+            publisher_manifest_sha256=desired[INSTANCE_FILE],
+            consumer_id=args.consumer_id, registration_sha256=desired[path],
+        )
+        if check != registration_check():
+            raise ContractError("CONSUMER_DOCTOR_CHANGED", "Local registration changed during remote observation.")
     return result
 
 
@@ -851,8 +1007,12 @@ def _command_name(args: argparse.Namespace) -> str:
         return "project.validate"
     if args.command == "project" and args.project_command == "intent":
         return "project.intent"
+    if args.command == "consumer" and args.consumer_command in {"init", "plan", "apply", "doctor"}:
+        return f"consumer.{args.consumer_command}"
     if args.command == "release" and args.release_command == "inspect":
         return "release.inspect"
+    if args.command == "release" and args.release_command == "observe-historical-homebrew":
+        return "release.observe-historical-homebrew"
     if args.command == "adapter" and args.adapter_command == "homebrew":
         if args.homebrew_command == "render":
             return "adapter.homebrew.render"
@@ -900,6 +1060,9 @@ def _human_success(command: str, result: Any) -> None:
     if command == "release.inspect":
         _write_text(sys.stdout, "Python CLI release evidence verified. Use --json for details.\n", stdout=True)
         return
+    if command == "release.observe-historical-homebrew":
+        _write_text(sys.stdout, "RS9 0.1.0 historical Homebrew evidence matched. Use --json for the receipt.\n", stdout=True)
+        return
     if command == "doctor":
         python_info = result["python"]
         gh_state = "available" if result["gh"]["available"] else "unavailable"
@@ -915,6 +1078,17 @@ def _human_success(command: str, result: Any) -> None:
             text = "Project contract: valid.\n"
     elif command == "project.intent":
         text = "Offline project intent: prepared. Use --json for normalized intent.\n"
+    elif command == "consumer.init":
+        text = f"Local Homebrew consumer contract: {result['outcome']}. Use --json for file digests.\n"
+    elif command == "consumer.plan":
+        text = (f"Local consumer: {result['consumer']['outcome']}. "
+                f"Local publisher: {result['publisher']['outcome']}. Use --json for the plan.\n")
+    elif command == "consumer.apply":
+        text = f"Local consumer onboarding: {result['outcome']}. Use --json for effect details.\n"
+    elif command == "consumer.doctor":
+        text = (f"Consumer configuration: {result['configuration']}. "
+                f"Local registration: {result['localRegistration']}. "
+                f"GitHub registration: {result['remote']['registration']}.\n")
     elif command == "adapter.homebrew.render":
         text = "Homebrew formula render: written. Use --json for details.\n"
     elif command == "instance.init":
@@ -1000,6 +1174,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command is None or (args.command == "project" and args.project_command is None) \
+            or (args.command == "consumer" and args.consumer_command is None) \
             or (args.command == "release" and args.release_command is None) \
             or (args.command == "adapter" and (args.adapter_command is None
                                                 or (args.adapter_command == "homebrew"
@@ -1019,6 +1194,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = _run_validate(args.project, args.destinations)
         elif command == "project.intent":
             result = _run_intent(args.project, args.destinations, args.release_version)
+        elif command == "consumer.init":
+            result = _run_consumer_init(args)
+        elif command == "consumer.plan":
+            result = _run_consumer_plan(args)
+        elif command == "consumer.apply":
+            result = _run_consumer_apply(args)
+        elif command == "consumer.doctor":
+            result = _run_consumer_doctor(args)
         elif command == "release.inspect":
             from rs9.errors import ContractError
             from rs9.python_cli_release import inspect_python_cli_release
@@ -1030,6 +1213,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.capture if args.capture is not None else args.evidence, fresh_capture=args.capture is not None,
                 require_tagged_consumer_contract=args.require_tagged_consumer_contract,
             )
+        elif command == "release.observe-historical-homebrew":
+            from rs9.historical_homebrew import observe_historical_homebrew
+
+            result = observe_historical_homebrew(project=args.project, destinations=args.destinations,
+                                                 evidence=args.evidence, formula=args.formula)
         elif command == "adapter.homebrew.render":
             result = _run_adapter_homebrew_render(args)
         elif command == "instance.init":

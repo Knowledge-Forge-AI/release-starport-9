@@ -11,7 +11,6 @@ import hashlib
 import json
 import os
 import re
-import secrets
 import stat
 import sys
 from collections.abc import Mapping
@@ -484,11 +483,13 @@ def _assert_tap_paths(root: Path, root_fd: int, directory_fd: int) -> None:
             _reject("HOMEBREW_TAP_CUSTODY")
 
 
-def _tap_formula_present(directory: int, name: str, desired: bytes) -> bool:
+def _read_tap_formula(
+    directory: int, name: str, desired: bytes, *, drift_code: str = "HOMEBREW_FORMULA_DRIFT",
+) -> os.stat_result | None:
     try:
         observed = os.stat(name, dir_fd=directory, follow_symlinks=False)
     except FileNotFoundError:
-        return False
+        return None
     if not stat.S_ISREG(observed.st_mode) or observed.st_size > MAX_FORMULA_BYTES:
         _reject("HOMEBREW_TAP_CUSTODY")
     fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
@@ -502,24 +503,63 @@ def _tap_formula_present(directory: int, name: str, desired: bytes) -> bool:
     finally:
         os.close(fd)
     if actual != desired or stat.S_IMODE(observed.st_mode) != 0o644:
-        _reject("HOMEBREW_FORMULA_DRIFT")
-    return True
+        _reject(drift_code)
+    return observed
+
+
+def _lock_tap_writer(directory: int) -> None:
+    try:
+        import fcntl
+
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        _reject("HOMEBREW_TAP_BUSY")
+    except (ImportError, OSError):
+        _reject("HOMEBREW_TAP_CUSTODY")
+
+
+def _remove_tap_stage(directory: int, stage: str, original: os.stat_result) -> None:
+    current = os.stat(stage, dir_fd=directory, follow_symlinks=False)
+    if not _same_inode(current, original):
+        _reject("HOMEBREW_TAP_CHANGED")
+    os.unlink(stage, dir_fd=directory)
+    os.fsync(directory)
 
 
 def _publish_tap_formula(
     root: Path, root_fd: int, directory: int, name: str, formula: bytes, *, dry_run: bool,
 ) -> str:
     _assert_tap_paths(root, root_fd, directory)
-    present = _tap_formula_present(directory, name, formula)
-    if present or dry_run:
-        _assert_tap_paths(root, root_fd, directory)
-        return "noop" if present else "ready"
-    stage = ".rs9-" + secrets.token_hex(16) + ".tmp"
-    fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
-    original = None
+    present = _read_tap_formula(directory, name, formula)
+    stage = ".rs9-homebrew-" + _sha256(name.encode("ascii") + b"\0" + formula) + ".tmp"
+    staged = _read_tap_formula(directory, stage, formula, drift_code="HOMEBREW_TAP_CHANGED")
+    if staged is not None:
+        expected_links = 1 if present is None else 2
+        if (staged.st_uid != os.geteuid() or staged.st_nlink != expected_links
+                or (present is not None and not _same_inode(staged, present))):
+            _reject("HOMEBREW_TAP_CHANGED")
+    _assert_tap_paths(root, root_fd, directory)
+    if dry_run:
+        if staged is not None:
+            return "resume"
+        return "noop" if present is not None else "ready"
+    if present is not None:
+        if staged is None:
+            return "noop"
+        _remove_tap_stage(directory, stage, staged)
+        return "recovered"
+
+    original = prepared = staged
+    fd = None
     try:
-        original = os.fstat(fd)
-        prepared = _write_formula_bytes(fd, formula)
+        if prepared is None:
+            fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+            original = os.fstat(fd)
+            prepared = _write_formula_bytes(fd, formula)
+        else:
+            fd = os.open(stage, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
+            if _identity(os.fstat(fd)) != _identity(prepared):
+                _reject("HOMEBREW_TAP_CHANGED")
         os.fsync(fd)
         _assert_tap_paths(root, root_fd, directory)
         if _identity(os.stat(stage, dir_fd=directory, follow_symlinks=False)) != _identity(prepared):
@@ -527,24 +567,22 @@ def _publish_tap_formula(
         try:
             os.link(stage, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
         except FileExistsError:
-            if _tap_formula_present(directory, name, formula):
+            if _read_tap_formula(directory, name, formula) is not None:
                 _assert_tap_paths(root, root_fd, directory)
                 return "noop"
             _reject("HOMEBREW_TAP_CHANGED")
-        if not _tap_formula_present(directory, name, formula):
+        published = _read_tap_formula(directory, name, formula)
+        if published is None or not _same_inode(published, prepared):
             _reject("HOMEBREW_TAP_CHANGED")
         _assert_tap_paths(root, root_fd, directory)
-        return "created"
+        return "recovered" if staged is not None else "created"
     finally:
         try:
             if original is not None:
-                current = os.stat(stage, dir_fd=directory, follow_symlinks=False)
-                if not _same_inode(current, original):
-                    _reject("HOMEBREW_TAP_CHANGED")
-                os.unlink(stage, dir_fd=directory)
-                os.fsync(directory)
+                _remove_tap_stage(directory, stage, original)
         finally:
-            os.close(fd)
+            if fd is not None:
+                os.close(fd)
 
 
 def apply_python_wheel_formula(
@@ -592,6 +630,8 @@ def apply_python_wheel_formula(
                     })
                     if expected_tap_target_sha256 is not None and expected_tap_target_sha256 != target_sha256:
                         _reject("HOMEBREW_TAP_TARGET_CHANGED")
+                if not dry_run:
+                    _lock_tap_writer(directory)
                 status = _publish_tap_formula(root, root_fd, directory, name, formula, dry_run=dry_run)
             finally:
                 os.close(directory)

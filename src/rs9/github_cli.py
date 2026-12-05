@@ -440,6 +440,37 @@ def _read_instance_plan(
     ))
 
 
+def observe_consumer_registration_github_cli(
+    publisher_root: str,
+    *,
+    engine_wheel: str | os.PathLike[str],
+    instance_id: str,
+    publisher_manifest_sha256: str,
+    consumer_id: str,
+    registration_sha256: str,
+    _reader: Any | None = None,
+    _binding: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Observe one exact local registration through the existing GitHub reader."""
+    plan = _read_instance_plan(publisher_root, _binding_for(engine_wheel, _binding), _reader)
+    path = instance_github._instance._registration_path(consumer_id)
+    row = next((entry for entry in plan["files"] if entry["path"] == path), None)
+    if (plan["local"]["instance_id"] != instance_id
+            or plan["local"]["manifest_sha256"] != publisher_manifest_sha256 or row is None
+            or row["desired_sha256"] != registration_sha256):
+        raise ContractError("CONSUMER_DOCTOR_CHANGED", "Local registration changed during remote observation.")
+    registration = {"noop": "exact", "create": "missing", "drift": "drift"}.get(row["action"], "unknown")
+    if row["action"] == "blocked" and row["observed"]["state"] == "missing":
+        registration = "missing"
+    return {
+        "registration": registration,
+        "publisher": plan["instance"],
+        "publisherOutcome": plan["outcome"],
+        "commit": plan["commit"],
+        "observedAt": plan["observed_at"],
+    }
+
+
 def plan_instance_github_cli(
     publisher_root: str,
     *,
@@ -748,6 +779,7 @@ __all__ = [
     "SCHEMA_OPERATION_FAILURE",
     "apply_instance_github_cli",
     "doctor_instance_github_cli",
+    "observe_consumer_registration_github_cli",
     "plan_instance_github_cli",
     "resume_instance_github_cli",
     "validate_plan_wrapper",
