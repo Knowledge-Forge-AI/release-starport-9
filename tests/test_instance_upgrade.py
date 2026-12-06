@@ -153,6 +153,113 @@ class InstanceUpgradeTests(unittest.TestCase):
         )["outcome"], "noop")
         self.assertEqual(snapshot(), after)
 
+    def test_registration_uses_caller_owned_publisher_lock(self) -> None:
+        self.init()
+        options = dict(consumer_id="nebular", project=TF_PROJECT, destinations=DESTINATIONS,
+                       destination_id="kfa-homebrew-tap", package_id="main",
+                       version_provider=lambda: "unreleased")
+        first = register_consumer(self.publisher, dry_run=True, **options)
+        root_fd = instance_module._open_root(self.publisher)
+        try:
+            instance_module._lock_local_writer(root_fd)
+            with self.assertRaisesRegex(ContractError, "INSTANCE_BUSY"):
+                register_consumer(self.publisher, expected_plan_sha256=first["planSha256"], **options)
+            self.assertFalse((self.publisher / TRANSACTION_FILE).exists())
+
+            result = instance_module._register_consumer_at(
+                self.publisher, root_fd, writer_locked=True,
+                expected_plan_sha256=first["planSha256"], **options,
+            )
+            self.assertEqual(result["outcome"], "created")
+            state = self.publisher / STATE_FILE
+            saved = (state.read_bytes(), state.stat().st_ino)
+            with self.assertRaisesRegex(ContractError, "REGISTRATION_PLAN_CHANGED"):
+                instance_module._register_consumer_at(
+                    self.publisher, root_fd, writer_locked=True,
+                    expected_plan_sha256=first["planSha256"], **options,
+                )
+            self.assertEqual((state.read_bytes(), state.stat().st_ino), saved)
+            next_plan = register_consumer(self.publisher, dry_run=True, **options)
+            self.assertEqual(next_plan["outcome"], "noop")
+            with self.assertRaisesRegex(ContractError, "INSTANCE_BUSY"):
+                register_consumer(self.publisher, expected_plan_sha256=next_plan["planSha256"], **options)
+        finally:
+            os.close(root_fd)
+        self.assertEqual(register_consumer(
+            self.publisher, expected_plan_sha256=next_plan["planSha256"], **options,
+        )["outcome"], "noop")
+        self.assertEqual((state.read_bytes(), state.stat().st_ino), saved)
+
+    def test_held_registration_stages_in_the_opened_root_after_rename(self) -> None:
+        self.init()
+        options = dict(consumer_id="nebular", project=TF_PROJECT, destinations=DESTINATIONS,
+                       destination_id="kfa-homebrew-tap", package_id="main",
+                       version_provider=lambda: "unreleased")
+        review = register_consumer(self.publisher, dry_run=True, **options)
+        held_root = self.publisher.with_name("held-publisher")
+        root_fd = instance_module._open_root(self.publisher)
+        try:
+            instance_module._lock_local_writer(root_fd)
+            self.publisher.rename(held_root)
+            self.publisher.mkdir()
+            sentinel = self.publisher / "unrelated.txt"
+            sentinel.write_text("replacement root", encoding="utf-8")
+            with mock.patch.object(instance_module.tempfile, "mkdtemp",
+                                   side_effect=AssertionError("caller-owned writer reopened its pathname")):
+                result = instance_module._register_consumer_at(
+                    self.publisher, root_fd, writer_locked=True,
+                    expected_plan_sha256=review["planSha256"], **options,
+                )
+            self.assertEqual(result["outcome"], "created")
+            self.assertEqual(list(self.publisher.iterdir()), [sentinel])
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "replacement root")
+            self.assertFalse(list(held_root.glob(".rs9-instance-upgrade-*")))
+            self.assertEqual(inspect_instance(held_root, runtime_version="unreleased")["outcome"], "noop")
+        finally:
+            os.close(root_fd)
+
+    def test_staging_cleanup_failure_preserves_result_and_primary_error(self) -> None:
+        self.init()
+        options = dict(consumer_id="nebular", project=TF_PROJECT, destinations=DESTINATIONS,
+                       destination_id="kfa-homebrew-tap", package_id="main",
+                       version_provider=lambda: "unreleased")
+        original_unlink = os.unlink
+        refused = []
+
+        def fail_owned_unlink(path, *args, **kwargs):
+            if isinstance(path, str) and path.startswith(".rs9-instance-upgrade-"):
+                refused.append(path)
+                raise PermissionError("injected failed staging cleanup")
+            return original_unlink(path, *args, **kwargs)
+
+        fd = instance_module._open_root(self.publisher)
+        try:
+            instance_module._lock_local_writer(fd)
+            review = instance_module._register_consumer_at(
+                self.publisher, fd, writer_locked=True, dry_run=True, **options,
+            )
+            with mock.patch.object(instance_module.os, "unlink", side_effect=fail_owned_unlink):
+                result = instance_module._register_consumer_at(self.publisher, fd, writer_locked=True,
+                    expected_plan_sha256=review["planSha256"], **options)
+            self.assertEqual(result["outcome"], "created")
+            self.assertTrue(result["cleanupPending"])
+            self.assertTrue(refused and all((self.publisher / name).is_file() for name in refused))
+            self.assertFalse((self.publisher / TRANSACTION_FILE).exists())
+
+            another = {**options, "consumer_id": "another"}
+            review = instance_module._register_consumer_at(
+                self.publisher, fd, writer_locked=True, dry_run=True, **another,
+            )
+            with (mock.patch.object(instance_module.os, "unlink", side_effect=fail_owned_unlink),
+                  mock.patch.object(instance_module, "_atomic_replace_control",
+                                    side_effect=ContractError("FIXTURE_PRIMARY", "injected operation failure"))):
+                with self.assertRaisesRegex(ContractError, "FIXTURE_PRIMARY"):
+                    instance_module._register_consumer_at(self.publisher, fd, writer_locked=True,
+                        expected_plan_sha256=review["planSha256"], **another)
+            self.assertTrue((self.publisher / TRANSACTION_FILE).exists())
+        finally:
+            os.close(fd)
+
     def test_registration_review_separates_matching_and_unrelated_transactions(self) -> None:
         self.init()
         options = dict(project=TF_PROJECT, destinations=DESTINATIONS, destination_id="kfa-homebrew-tap",

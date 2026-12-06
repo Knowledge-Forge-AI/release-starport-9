@@ -17,7 +17,7 @@ import stat
 import tempfile
 import tomllib
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from importlib.resources import files as resource_files
 from pathlib import Path
@@ -406,11 +406,65 @@ def _write_stage_file(stage: Path, relative: str, data: bytes, *, mode: int = 0o
     return target
 
 
-@contextmanager
-def _stage_upgrade_file(root_fd: int, data: bytes, *, mode: int) -> Iterator[str]:
-    """Stage a single write inside the already-inspected publisher directory."""
+def _stage_role_name(role: str) -> str:
+    return f"stage-{_sha256(role.encode())}"
 
-    name = f".rs9-instance-upgrade-{uuid4().hex}"
+
+def _clear_bound_stage(staging_fd: int, root_fd: int, expected: Mapping[str, tuple[bytes, int]]) -> None:
+    """Remove explained residue only from an authenticated private directory."""
+    roles = {_stage_role_name(role): (role, data, mode) for role, (data, mode) in expected.items()}
+    entries = os.listdir(staging_fd)
+    if set(entries) - roles.keys():
+        raise ContractError("CONSUMER_APPLY_STAGE_PENDING", "The bound stage contains an unknown entry")
+    approved = {}
+    for name in entries:
+        role, data, mode = roles[name]
+        info = os.stat(name, dir_fd=staging_fd, follow_symlinks=False)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > len(data)
+                or info.st_nlink not in (1, 2) or stat.S_IMODE(info.st_mode) not in (0o600, mode)):
+            raise ContractError("CONSUMER_APPLY_STAGE_PENDING", "The bound stage entry has unsafe custody")
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(name, flags, dir_fd=staging_fd), "rb") as stream:
+            if not _same_stage_entry(info, os.fstat(stream.fileno())):
+                raise ContractError("CONSUMER_APPLY_STAGE_PENDING", "The bound stage entry changed before read")
+            actual = stream.read(len(data) + 1)
+            if not _same_stage_entry(info, os.fstat(stream.fileno())):
+                raise ContractError("CONSUMER_APPLY_STAGE_PENDING", "The bound stage entry changed during read")
+        if (not data.startswith(actual) or len(actual) != info.st_size
+                or (actual != data and stat.S_IMODE(info.st_mode) != 0o600)):
+            raise ContractError("CONSUMER_APPLY_STAGE_PENDING", "The bound stage entry has unexpected bytes")
+        if info.st_nlink == 2:
+            parts = _relative_parts(role)
+            parent = _walk_parent(root_fd, parts)
+            try:
+                linked = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+            finally:
+                os.close(parent)
+            if not os.path.samestat(info, linked) or actual != data or stat.S_IMODE(info.st_mode) != mode:
+                raise ContractError("CONSUMER_APPLY_STAGE_PENDING", "The bound stage link lacks its managed destination")
+        approved[name] = info
+    for name, info in approved.items():
+        if not _same_stage_entry(info, os.stat(name, dir_fd=staging_fd, follow_symlinks=False)):
+            raise ContractError("CONSUMER_APPLY_STAGE_PENDING", "The bound stage entry changed before cleanup")
+        os.unlink(name, dir_fd=staging_fd)
+    if approved:
+        os.fsync(staging_fd)
+
+
+def _same_stage_entry(left: os.stat_result, right: os.stat_result) -> bool:
+    return os.path.samestat(left, right) and (
+        left.st_uid, left.st_mode, left.st_size, left.st_nlink, left.st_mtime_ns, left.st_ctime_ns
+    ) == (right.st_uid, right.st_mode, right.st_size, right.st_nlink, right.st_mtime_ns, right.st_ctime_ns)
+
+
+@contextmanager
+def _stage_upgrade_file(root_fd: int, data: bytes, *, mode: int,
+                        cleanup_pending: Callable[[], None] | None = None,
+                        role: str | None = None) -> Iterator[str]:
+    """Stage a single write inside the already-inspected directory."""
+
+    name = (f".rs9-instance-upgrade-{uuid4().hex}" if role is None
+            else _stage_role_name(role))
     try:
         descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                              0o600, dir_fd=root_fd)
@@ -430,19 +484,26 @@ def _stage_upgrade_file(root_fd: int, data: bytes, *, mode: int) -> Iterator[str
                     observed = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
                     if os.path.samestat(identity, observed):
                         os.unlink(name, dir_fd=root_fd)
+                    elif cleanup_pending is not None:
+                        cleanup_pending()
                 except FileNotFoundError:
                     # The successful replacement consumes the staged name.
                     pass
+                except OSError:
+                    if cleanup_pending is None:
+                        raise
+                    cleanup_pending()
     except OSError:
         raise ContractError("OUTPUT_CONFINEMENT", "Private upgrade staging failed") from None
 
 
-def _link_new(root_fd: int, stage_file: Path | str, relative: str) -> str:
+def _link_new(root_fd: int, stage_file: Path | str, relative: str, *, staging_fd: int | None = None) -> str:
+    source_fd = root_fd if staging_fd is None else staging_fd
     parts = _relative_parts(relative)
     parent = None
     try:
         parent = _walk_parent(root_fd, parts, create=True)
-        os.link(stage_file, parts[-1], src_dir_fd=root_fd, dst_dir_fd=parent, follow_symlinks=False)
+        os.link(stage_file, parts[-1], src_dir_fd=source_fd, dst_dir_fd=parent, follow_symlinks=False)
         os.fsync(parent)
         return "created"
     except FileExistsError:
@@ -454,9 +515,11 @@ def _link_new(root_fd: int, stage_file: Path | str, relative: str) -> str:
             os.close(parent)
 
 
-def _atomic_replace_control(root_fd: int, stage_file: Path | str, relative: str, expected_sha256: str | None) -> str:
+def _atomic_replace_control(root_fd: int, stage_file: Path | str, relative: str, expected_sha256: str | None,
+                            *, staging_fd: int | None = None) -> str:
     """Replace an RS9-owned control file after an exact readback check."""
 
+    source_fd = root_fd if staging_fd is None else staging_fd
     parts = _relative_parts(relative)
     parent = None
     try:
@@ -465,7 +528,7 @@ def _atomic_replace_control(root_fd: int, stage_file: Path | str, relative: str,
         if current["state"] == "missing":
             if expected_sha256 is not None:
                 return "drift"
-            os.link(stage_file, parts[-1], src_dir_fd=root_fd, dst_dir_fd=parent, follow_symlinks=False)
+            os.link(stage_file, parts[-1], src_dir_fd=source_fd, dst_dir_fd=parent, follow_symlinks=False)
             os.fsync(parent)
             return "created"
         if (current["state"] != "present" or current["mode"] != 0o644
@@ -473,7 +536,7 @@ def _atomic_replace_control(root_fd: int, stage_file: Path | str, relative: str,
             return "drift" if current["state"] == "present" else "unsafe"
         # A controlled state file is not consumer content.  Replacing it is
         # allowed only after the previous bytes match the expected identity.
-        os.replace(stage_file, parts[-1], src_dir_fd=root_fd, dst_dir_fd=parent)
+        os.replace(stage_file, parts[-1], src_dir_fd=source_fd, dst_dir_fd=parent)
         os.fsync(parent)
         return "replaced"
     except OSError:
@@ -569,13 +632,22 @@ def _render_state(manifest_bytes: bytes, template_sha256: str, files: list[dict[
     return _json_bytes(state)
 
 
+def _validate_onboarding_marker_identity(value: Any, operation: str) -> None:
+    if (operation != "register" or not isinstance(value, str)
+            or re.fullmatch(r"[0-9a-f]{32}", value) is None):
+        raise ContractError("TRANSACTION_SCHEMA", "Invalid onboarding operation identity")
+
+
 def _render_transaction(
     desired_state: bytes,
     files: list[dict[str, Any]],
     *,
     operation: str = "init",
     pending_consumer_id: str | None = None,
+    onboarding_operation_id: str | None = None,
 ) -> bytes:
+    if onboarding_operation_id is not None:
+        _validate_onboarding_marker_identity(onboarding_operation_id, operation)
     if operation == "register":
         if pending_consumer_id is None:
             raise ContractError("TRANSACTION_SCHEMA", "Register transaction target is required")
@@ -593,6 +665,8 @@ def _render_transaction(
     if operation == "register":
         transaction["pending_consumer_id"] = pending_consumer_id
         transaction["pending_path"] = pending_path
+    if onboarding_operation_id is not None:
+        transaction["onboarding_operation_id"] = onboarding_operation_id
     return _json_bytes(transaction)
 
 
@@ -939,7 +1013,7 @@ def _load_transaction(root_fd: int) -> dict[str, Any] | None:
     except (UnicodeError, ValueError):
         raise ContractError("TRANSACTION_SCHEMA", "Instance transaction marker is invalid") from None
     table(transaction, {"schema", "operation", "desired_state_sha256", "state", "files",
-                        "pending_consumer_id", "pending_path", "plan_sha256"},
+                        "pending_consumer_id", "pending_path", "plan_sha256", "onboarding_operation_id"},
           "instance transaction", required={"schema", "operation", "desired_state_sha256", "state", "files"})
     if (transaction["schema"] != SCHEMA_TRANSACTION or type(transaction["operation"]) is not str
             or transaction["operation"] not in {"init", "register", "upgrade"}):
@@ -967,6 +1041,10 @@ def _load_transaction(root_fd: int) -> dict[str, Any] | None:
             raise ContractError("TRANSACTION_SCHEMA", "Register transaction path disagrees")
     elif has_consumer_id or has_pending_path:
         raise ContractError("TRANSACTION_SCHEMA", "Init transaction cannot have a consumer target")
+    if "onboarding_operation_id" in transaction:
+        _validate_onboarding_marker_identity(transaction["onboarding_operation_id"], transaction["operation"])
+        if info["mode"] != 0o600 or _json_bytes(transaction) != info["data"]:
+            raise ContractError("TRANSACTION_UNSAFE", "Onboarding transaction marker custody is unsafe")
     files = typed(transaction["files"], list, "instance transaction files")
     for row in files:
         table(row, {"path", "sha256", "status"}, "instance transaction file",
@@ -980,8 +1058,10 @@ def _load_transaction(root_fd: int) -> dict[str, Any] | None:
 
 def _transaction_matches(transaction: Mapping[str, Any], desired_state: bytes,
                          desired: list[dict[str, Any]], operation: str,
-                         *, pending_consumer_id: str | None = None) -> bool:
-    if transaction["operation"] != operation:
+                         *, pending_consumer_id: str | None = None,
+                         onboarding_operation_id: str | None = None) -> bool:
+    if (transaction["operation"] != operation
+            or transaction.get("onboarding_operation_id") != onboarding_operation_id):
         return False
     if operation == "register":
         if pending_consumer_id is None:
@@ -1020,7 +1100,8 @@ def _state_matches_transaction_window(
     desired_state = _render_state(manifest_bytes, template["sha256"], desired)
     pending_consumer_id = marker.get("pending_consumer_id")
     if not _transaction_matches(marker, desired_state, desired, marker["operation"],
-                                pending_consumer_id=pending_consumer_id):
+                                pending_consumer_id=pending_consumer_id,
+                                onboarding_operation_id=marker.get("onboarding_operation_id")):
         return False
     if state_info["state"] == "present":
         if state_info["mode"] == 0o644 and state_info["sha256"] == _sha256(desired_state):
@@ -1052,6 +1133,29 @@ def _registration_review_digest(
     })
 
 
+@contextmanager
+def _publisher_stage(root_fd: int, standalone_root: Path | None,
+                     cleanup_pending: Callable[[], None] | None, *,
+                     staging_fd: int | None = None) -> Iterator[Callable[[str, bytes, int], Path | str]]:
+    if standalone_root is None:
+        source_fd = root_fd if staging_fd is None else staging_fd
+        with ExitStack() as staging:
+            yield lambda name, data, mode: staging.enter_context(
+                _stage_upgrade_file(source_fd, data, mode=mode, cleanup_pending=cleanup_pending,
+                                    role=None if staging_fd is None else name)
+            )
+        return
+
+    try:
+        directory = Path(tempfile.mkdtemp(prefix=".rs9-instance-stage-", dir=str(standalone_root)))
+    except OSError:
+        raise ContractError("OUTPUT_CONFINEMENT", "Private staging directory cannot be created") from None
+    try:
+        yield lambda name, data, mode: _write_stage_file(directory, name, data, mode=mode)
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
 def _commit(root: Path, desired: list[dict[str, Any]], contents: Mapping[str, bytes], state_bytes: bytes,
             *, allow_state_replace: bool, operation: str,
             expected_predecessor_sha256: str | None = None,
@@ -1060,47 +1164,71 @@ def _commit(root: Path, desired: list[dict[str, Any]], contents: Mapping[str, by
     root_fd = _open_root(root)
     try:
         _lock_local_writer(root_fd)
-        current = _current_files(root_fd, desired)
-        marker = _load_transaction(root_fd)
-        current_states = {row["path"]: row["state"] for row in current}
-        state_info = _inspect_file(root_fd, STATE_FILE)
-        if reviewed_registration_sha256 is not None:
-            observed_review = _registration_review_digest(current, state_info, state_bytes, marker, pending_consumer_id)
-            if reviewed_registration_sha256 != observed_review:
-                raise ContractError("REGISTRATION_PLAN_CHANGED", "The reviewed registration plan no longer matches")
-    except BaseException:
-        # These reads happen before the staging cleanup guard is installed.
+        return _commit_locked(
+            root_fd, desired, contents, state_bytes, allow_state_replace=allow_state_replace,
+            standalone_stage_root=root, operation=operation, expected_predecessor_sha256=expected_predecessor_sha256,
+            pending_consumer_id=pending_consumer_id, reviewed_registration_sha256=reviewed_registration_sha256,
+        )
+    finally:
         os.close(root_fd)
-        raise
+
+
+def _commit_locked(root_fd: int, desired: list[dict[str, Any]], contents: Mapping[str, bytes], state_bytes: bytes,
+                   *, allow_state_replace: bool, operation: str, standalone_stage_root: Path | None = None,
+                   expected_predecessor_sha256: str | None = None,
+                   pending_consumer_id: str | None = None,
+                   reviewed_registration_sha256: str | None = None,
+                   cleanup_pending: Callable[[], None] | None = None,
+                   onboarding_operation_id: str | None = None, staging_fd: int | None = None) -> str:
+    """Commit using the caller's held root descriptor and exclusive lock."""
+    current = _current_files(root_fd, desired)
+    marker = _load_transaction(root_fd)
+    current_states = {row["path"]: row["state"] for row in current}
+    state_info = _inspect_file(root_fd, STATE_FILE)
+    if reviewed_registration_sha256 is not None:
+        observed_review = _registration_review_digest(current, state_info, state_bytes, marker, pending_consumer_id)
+        if reviewed_registration_sha256 != observed_review:
+            raise ContractError("REGISTRATION_PLAN_CHANGED", "The reviewed registration plan no longer matches")
+    if marker is not None and marker.get("onboarding_operation_id") != onboarding_operation_id:
+        return "interrupted"
+    if staging_fd is not None:
+        target = _registration_path(pending_consumer_id)
+        marker_bytes = _render_transaction(
+            state_bytes, desired, operation=operation, pending_consumer_id=pending_consumer_id,
+            onboarding_operation_id=onboarding_operation_id)
+        _clear_bound_stage(staging_fd, root_fd, {
+            target: (contents[target], 0o644),
+            STATE_FILE: (state_bytes, 0o644),
+            TRANSACTION_FILE: (marker_bytes, 0o600),
+        })
     if (marker is None and all(state == "exact" for state in current_states.values())
             and state_info["state"] == "present" and state_info["sha256"] == _sha256(state_bytes)
             and state_info["mode"] == 0o644):
-        os.close(root_fd)
         return "noop"
-    try:
-        stage = Path(tempfile.mkdtemp(prefix=".rs9-instance-stage-", dir=str(root)))
-    except OSError:
-        os.close(root_fd)
-        raise ContractError("OUTPUT_CONFINEMENT", "Private staging directory cannot be created") from None
-    try:
-        stage_files = {path: _write_stage_file(stage, path, data, mode=0o644) for path, data in contents.items()}
-        stage_state = _write_stage_file(stage, STATE_FILE, state_bytes, mode=0o644)
+    stage_options = {} if staging_fd is None else {"staging_fd": staging_fd}
+    with _publisher_stage(root_fd, standalone_stage_root, cleanup_pending, **stage_options) as stage:
+        stage_files = {path: stage(path, data, 0o644) for path, data in contents.items()
+                       if staging_fd is None or current_states[path] != "exact"}
+        stage_state = stage(STATE_FILE, state_bytes, 0o644)
         if "unsafe" in current_states.values() or "unreadable" in current_states.values():
             return "unsafe"
         if "drift" in current_states.values():
             return "drift"
         if marker is not None and not _transaction_matches(
-                marker, state_bytes, desired, operation, pending_consumer_id=pending_consumer_id):
+                marker, state_bytes, desired, operation, pending_consumer_id=pending_consumer_id,
+                onboarding_operation_id=onboarding_operation_id):
             return "interrupted"
         if marker is None:
             marker_bytes = _render_transaction(
-                state_bytes, desired, operation=operation, pending_consumer_id=pending_consumer_id)
-            marker_stage = _write_stage_file(stage, TRANSACTION_FILE, marker_bytes, mode=0o600)
-            marker_result = _link_new(root_fd, marker_stage, TRANSACTION_FILE)
+                state_bytes, desired, operation=operation, pending_consumer_id=pending_consumer_id,
+                onboarding_operation_id=onboarding_operation_id)
+            marker_stage = stage(TRANSACTION_FILE, marker_bytes, 0o600)
+            marker_result = _link_new(root_fd, marker_stage, TRANSACTION_FILE, **stage_options)
             if marker_result == "exists":
                 marker = _load_transaction(root_fd)
                 if (marker is None or not _transaction_matches(
-                        marker, state_bytes, desired, operation, pending_consumer_id=pending_consumer_id)):
+                        marker, state_bytes, desired, operation, pending_consumer_id=pending_consumer_id,
+                        onboarding_operation_id=onboarding_operation_id)):
                     return "interrupted"
         else:
             # Existing transactions are intentionally resumed without changing
@@ -1115,7 +1243,7 @@ def _commit(root: Path, desired: list[dict[str, Any]], contents: Mapping[str, by
                 # available to this invocation.  Keep that an explicit
                 # resumable outcome rather than leaking a KeyError.
                 return "interrupted"
-            result = _link_new(root_fd, stage_file, row["path"])
+            result = _link_new(root_fd, stage_file, row["path"], **stage_options)
             if result == "exists":
                 observed = _inspect_file(root_fd, row["path"])
                 if (observed["state"] != "present" or observed["sha256"] != row["sha256"]
@@ -1128,7 +1256,7 @@ def _commit(root: Path, desired: list[dict[str, Any]], contents: Mapping[str, by
         elif state_info["state"] == "missing":
             if allow_state_replace and expected_predecessor_sha256 is not None:
                 return "drift"
-            if _link_new(root_fd, stage_state, STATE_FILE) == "exists":
+            if _link_new(root_fd, stage_state, STATE_FILE, **stage_options) == "exists":
                 observed = _inspect_file(root_fd, STATE_FILE)
                 if (observed["state"] != "present" or observed["sha256"] != _sha256(state_bytes)
                         or observed["mode"] != 0o644):
@@ -1137,7 +1265,7 @@ def _commit(root: Path, desired: list[dict[str, Any]], contents: Mapping[str, by
             if expected_predecessor_sha256 is None:
                 return "drift"
             result = _atomic_replace_control(
-                root_fd, stage_state, STATE_FILE, expected_predecessor_sha256)
+                root_fd, stage_state, STATE_FILE, expected_predecessor_sha256, **stage_options)
             if result not in {"replaced", "created"}:
                 return result
         else:
@@ -1157,9 +1285,6 @@ def _commit(root: Path, desired: list[dict[str, Any]], contents: Mapping[str, by
             return "interrupted"
         _unlink_marker(root_fd)
         return "created"
-    finally:
-        os.close(root_fd)
-        shutil.rmtree(stage, ignore_errors=True)
 
 
 def _instance_result(*, operation: str, manifest: Mapping[str, Any], outcome: str,
@@ -1292,106 +1417,158 @@ def register_consumer(
 
     if expected_plan_sha256 is not None:
         _validate_sha(expected_plan_sha256, "registration plan")
+    root = _validate_root(publisher_root)
+    root_fd = _open_root(root)
+    try:
+        return _register_consumer_at(
+            root, root_fd, writer_locked=False, consumer_id=consumer_id, project=project,
+            destinations=destinations, destination_id=destination_id, package_id=package_id,
+            version_provider=version_provider, dry_run=dry_run, expected_plan_sha256=expected_plan_sha256,
+        )
+    finally:
+        os.close(root_fd)
+
+
+def _register_consumer_at(
+    root: Path,
+    root_fd: int,
+    *,
+    writer_locked: bool,
+    consumer_id: str,
+    project: str | os.PathLike[str],
+    destinations: str | os.PathLike[str],
+    destination_id: str,
+    package_id: str,
+    version_provider: Callable[[], str] | None = None,
+    dry_run: bool = False,
+    expected_plan_sha256: str | None = None,
+    onboarding_operation_id: str | None = None,
+    staging_fd: int | None = None,
+) -> Record:
+    """Use an inspected root and, when declared, its already-held writer lock."""
+
+    if onboarding_operation_id is not None:
+        _validate_onboarding_marker_identity(onboarding_operation_id, "register")
+        if not writer_locked:
+            raise ContractError("TRANSACTION_SCHEMA", "Onboarding requires a caller-held writer lock")
+    if staging_fd is not None:
+        if not writer_locked or onboarding_operation_id is None or dry_run:
+            raise ContractError("OUTPUT_CONFINEMENT", "Private staging requires an active paired operation")
+        source = os.fstat(staging_fd)
+        root_stat = os.fstat(root_fd)
+        if (not stat.S_ISDIR(source.st_mode) or stat.S_IMODE(source.st_mode) != 0o700
+                or source.st_uid != os.getuid() or source.st_dev != root_stat.st_dev
+                or os.path.samestat(source, root_stat)):
+            raise ContractError("OUTPUT_CONFINEMENT", "Private staging descriptor has unsafe custody")
+    if expected_plan_sha256 is not None:
+        _validate_sha(expected_plan_sha256, "registration plan")
     extra: dict[str, Any] = {"consumer_id": consumer_id}
     if dry_run:
         extra["dryRun"] = True
 
-    root = _validate_root(publisher_root)
-    root_fd = _open_root(root)
-    try:
-        manifest, manifest_bytes = _load_manifest(root, root_fd)
-        runtime_version = _resolve_engine_version(None, version_provider)
-        if manifest["engine"]["version"] != runtime_version:
-            raise ContractError("ENGINE_VERSION_MISMATCH", "Instance engine version does not match runtime")
-        template = _template(manifest["template"]["id"], manifest["template"]["version"])
-        if manifest["template"]["sha256"] != template["sha256"]:
-            raise ContractError("TEMPLATE_MISMATCH", "Pinned instance template differs from installed template")
-        consumer = _load_consumer(project, destinations)
-        target = consumer["target"]
-        if target["destination"] != destination_id or target["package"] != package_id:
-            raise ContractError("INSTANCE_TARGET", "Selected consumer target does not match registration")
-        registration = {
-            "schema": SCHEMA_CONSUMER,
-            "id": consumer_id,
-            "project_id": consumer["project_id"],
-            "repository": consumer["repository"],
-            "destination_id": destination_id,
-            "package_id": package_id,
-            "package_name": target["name"],
-            "project_inputs": consumer["project_inputs"],
-            "project_inputs_sha256": consumer["project_inputs_sha256"],
-            "destinations_sha256": consumer["destinations_sha256"],
-        }
-        registration_bytes = _render_registration(registration)
-        path = _registration_path(consumer_id)
-        existing = _inspect_file(root_fd, path)
-        if existing["state"] == "present" and existing["data"] != registration_bytes:
-            return _instance_result(operation="register", manifest=manifest, outcome="drift", files=[
-                {"path": path, "state": "drift", "desired_sha256": _sha256(registration_bytes),
-                 "observed_sha256": existing["sha256"]}
-            ], extra=extra)
-        registrations = _list_registrations(root_fd)
-        old_desired = _desired_files(manifest_bytes, template, registrations)
-        old_state_bytes = _render_state(manifest_bytes, template["sha256"], old_desired)
-        old_state_info = _inspect_file(root_fd, STATE_FILE)
-        marker = _load_transaction(root_fd)
-        state_window = _state_matches_transaction_window(
-            marker, old_state_info, manifest_bytes=manifest_bytes, template=template,
-            desired=old_desired, registrations=registrations)
-        if old_state_info["state"] in {"unsafe", "unreadable"}:
-            return _instance_result(operation="register", manifest=manifest, outcome="unsafe",
-                                    files=_current_files(root_fd, old_desired),
-                                    extra=extra)
-        if (old_state_info["state"] == "present"
-                and (old_state_info["sha256"] != _sha256(old_state_bytes)
-                     or old_state_info["mode"] != 0o644)) and not state_window:
-            return _instance_result(operation="register", manifest=manifest, outcome="drift",
-                                    files=_current_files(root_fd, old_desired),
-                                    extra=extra)
-        predecessor_sha256 = None
-        if old_state_info["state"] == "present":
-            predecessor_sha256 = _validate_sha(old_state_info["sha256"], "predecessor state")
-        registrations[consumer_id] = (registration, registration_bytes)
-        desired = _desired_files(manifest_bytes, template, registrations)
-        state_bytes = _render_state(manifest_bytes, template["sha256"], desired)
-        current = _current_files(root_fd, desired)
-        marker = _load_transaction(root_fd)
-        outcome = _local_outcome(current, marker is not None)
-        if outcome in {"drift", "unsafe"}:
-            return _instance_result(operation="register", manifest=manifest, outcome=outcome, files=current,
-                                    extra=extra)
-        if dry_run:
-            if marker is None:
-                outcome = "noop" if outcome == "noop" and predecessor_sha256 == _sha256(state_bytes) else "ready"
-            elif _transaction_matches(marker, state_bytes, desired, "register", pending_consumer_id=consumer_id):
-                outcome = "resume"
-            pending = _pending_transaction_record(marker)
-            if pending is not None:
-                extra["pendingTransaction"] = pending
-            if outcome in {"ready", "resume", "noop"}:
-                plan_sha = _registration_review_digest(current, old_state_info, state_bytes, marker, consumer_id)
-                if expected_plan_sha256 is not None and plan_sha != expected_plan_sha256:
-                    raise ContractError("REGISTRATION_PLAN_CHANGED", "The reviewed registration plan no longer matches")
-                extra["planSha256"] = plan_sha
-                extra["desiredStateSha256"] = _sha256(state_bytes)
-                extra["observedStateSha256"] = predecessor_sha256
-            return _instance_result(operation="register", manifest=manifest, outcome=outcome, files=current,
-                                    extra=extra)
-    finally:
-        os.close(root_fd)
+    manifest, manifest_bytes = _load_manifest(root, root_fd)
+    runtime_version = _resolve_engine_version(None, version_provider)
+    if manifest["engine"]["version"] != runtime_version:
+        raise ContractError("ENGINE_VERSION_MISMATCH", "Instance engine version does not match runtime")
+    template = _template(manifest["template"]["id"], manifest["template"]["version"])
+    if manifest["template"]["sha256"] != template["sha256"]:
+        raise ContractError("TEMPLATE_MISMATCH", "Pinned instance template differs from installed template")
+    consumer = _load_consumer(project, destinations)
+    target = consumer["target"]
+    if target["destination"] != destination_id or target["package"] != package_id:
+        raise ContractError("INSTANCE_TARGET", "Selected consumer target does not match registration")
+    registration = {
+        "schema": SCHEMA_CONSUMER,
+        "id": consumer_id,
+        "project_id": consumer["project_id"],
+        "repository": consumer["repository"],
+        "destination_id": destination_id,
+        "package_id": package_id,
+        "package_name": target["name"],
+        "project_inputs": consumer["project_inputs"],
+        "project_inputs_sha256": consumer["project_inputs_sha256"],
+        "destinations_sha256": consumer["destinations_sha256"],
+    }
+    registration_bytes = _render_registration(registration)
+    path = _registration_path(consumer_id)
+    existing = _inspect_file(root_fd, path)
+    if existing["state"] == "present" and existing["data"] != registration_bytes:
+        return _instance_result(operation="register", manifest=manifest, outcome="drift", files=[
+            {"path": path, "state": "drift", "desired_sha256": _sha256(registration_bytes),
+             "observed_sha256": existing["sha256"]}
+        ], extra=extra)
+    registrations = _list_registrations(root_fd)
+    old_desired = _desired_files(manifest_bytes, template, registrations)
+    old_state_bytes = _render_state(manifest_bytes, template["sha256"], old_desired)
+    old_state_info = _inspect_file(root_fd, STATE_FILE)
+    marker = _load_transaction(root_fd)
+    state_window = _state_matches_transaction_window(
+        marker, old_state_info, manifest_bytes=manifest_bytes, template=template,
+        desired=old_desired, registrations=registrations)
+    if old_state_info["state"] in {"unsafe", "unreadable"}:
+        return _instance_result(operation="register", manifest=manifest, outcome="unsafe",
+                                files=_current_files(root_fd, old_desired),
+                                extra=extra)
+    if (old_state_info["state"] == "present"
+            and (old_state_info["sha256"] != _sha256(old_state_bytes)
+                 or old_state_info["mode"] != 0o644)) and not state_window:
+        return _instance_result(operation="register", manifest=manifest, outcome="drift",
+                                files=_current_files(root_fd, old_desired),
+                                extra=extra)
+    predecessor_sha256 = None
+    if old_state_info["state"] == "present":
+        predecessor_sha256 = _validate_sha(old_state_info["sha256"], "predecessor state")
+    registrations[consumer_id] = (registration, registration_bytes)
+    desired = _desired_files(manifest_bytes, template, registrations)
+    state_bytes = _render_state(manifest_bytes, template["sha256"], desired)
+    current = _current_files(root_fd, desired)
+    marker = _load_transaction(root_fd)
+    outcome = _local_outcome(current, marker is not None)
+    if outcome in {"drift", "unsafe"}:
+        return _instance_result(operation="register", manifest=manifest, outcome=outcome, files=current,
+                                extra=extra)
+    if dry_run:
+        if marker is None:
+            outcome = "noop" if outcome == "noop" and predecessor_sha256 == _sha256(state_bytes) else "ready"
+        elif _transaction_matches(marker, state_bytes, desired, "register", pending_consumer_id=consumer_id,
+                                  onboarding_operation_id=onboarding_operation_id):
+            outcome = "resume"
+        pending = _pending_transaction_record(marker)
+        if pending is not None:
+            extra["pendingTransaction"] = pending
+        if outcome in {"ready", "resume", "noop"}:
+            plan_sha = _registration_review_digest(current, old_state_info, state_bytes, marker, consumer_id)
+            if expected_plan_sha256 is not None and plan_sha != expected_plan_sha256:
+                raise ContractError("REGISTRATION_PLAN_CHANGED", "The reviewed registration plan no longer matches")
+            extra["planSha256"] = plan_sha
+            extra["desiredStateSha256"] = _sha256(state_bytes)
+            extra["observedStateSha256"] = predecessor_sha256
+        return _instance_result(operation="register", manifest=manifest, outcome=outcome, files=current,
+                                extra=extra)
     contents = {INSTANCE_FILE: manifest_bytes}
     contents.update({path: template["resources"][name] for name, (path, _) in SCAFFOLD_OUTPUTS.items()})
     contents[path] = registration_bytes
-    outcome = _commit(
-        root, desired, contents, state_bytes, allow_state_replace=True, operation="register",
-        expected_predecessor_sha256=predecessor_sha256, pending_consumer_id=consumer_id,
-        reviewed_registration_sha256=expected_plan_sha256)
-    result_fd = _open_root(root)
-    try:
-        current = _current_files(result_fd, desired)
-        final_marker = _load_transaction(result_fd)
-    finally:
-        os.close(result_fd)
+    commit_options = dict(
+        allow_state_replace=True, operation="register", expected_predecessor_sha256=predecessor_sha256,
+        pending_consumer_id=consumer_id, reviewed_registration_sha256=expected_plan_sha256,
+    )
+    if writer_locked:
+        def mark_cleanup_pending() -> None:
+            extra["cleanupPending"] = True
+
+        outcome = _commit_locked(root_fd, desired, contents, state_bytes,
+                                 cleanup_pending=mark_cleanup_pending, onboarding_operation_id=onboarding_operation_id,
+                                 staging_fd=staging_fd, **commit_options)
+        current = _current_files(root_fd, desired)
+        final_marker = _load_transaction(root_fd)
+    else:
+        outcome = _commit(root, desired, contents, state_bytes, **commit_options)
+        result_fd = _open_root(root)
+        try:
+            current = _current_files(result_fd, desired)
+            final_marker = _load_transaction(result_fd)
+        finally:
+            os.close(result_fd)
     pending = _pending_transaction_record(final_marker) if outcome == "interrupted" else None
     if pending is not None:
         extra["pendingTransaction"] = pending

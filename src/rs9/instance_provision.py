@@ -1146,6 +1146,24 @@ def apply(
         )
         if blocked is not None:
             return _plan_result(plan_record, decision="held", reason=blocked)
+        if plan_record["actions"]["repository"] == "create":
+            repository = plan_record["instance"]["repository"]
+            try:
+                observed = classify_repository_response(_call(reader, "read_repository", repository))
+            except ContractError as exc:
+                reason = {
+                    "PROVISION_IDENTITY": "repository-identity-conflict",
+                    "PROVISION_RESPONSE": "repository-response-malformed",
+                }.get(exc.code, "repository-read-unknown")
+                return _plan_result(plan_record, decision="held", reason=reason)
+            if observed["state"] == "present":
+                try:
+                    _repository_meta(observed["repository"], expected=repository)
+                except ContractError:
+                    return _plan_result(plan_record, decision="held", reason="repository-identity-conflict")
+                return _plan_result(plan_record, decision="held", reason="repository-appeared")
+            if observed["state"] != "not-observed-404":
+                return _plan_result(plan_record, decision="held", reason=observed["reason"])
         journal = provision_journal.prepare(
             publisher_root,
             operation_id=operation_id,

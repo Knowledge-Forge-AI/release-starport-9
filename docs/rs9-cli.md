@@ -132,15 +132,20 @@ The capture directory must be new. Use `--evidence ./rs9-v010-evidence` in
 place of `--capture` for an offline recheck. The result binds the release tag,
 checksums, wheel RECORD, Python floor, console entry point, package contents
 and three tagged license files. The profile covers dependency-free pure
-Python CLI archives and executes no archive members. The 0.1.0 installation
-does not include this source utility. A verification result supplies evidence
+Python CLI archives and executes no archive members. The published 0.1.0 wheel predates the installed `release inspect` command. A verification result supplies evidence
 for onboarding and creates no publisher registration or deployment.
 
 ## Commands
 
+Builds that include `rs9 release inspect` can use the same release profile
+through the installed CLI.
+
 ```text
 rs9 --version
 rs9 doctor
+rs9 release inspect OWNER/REPO --tag TAG --distribution DISTRIBUTION \
+  --command ENTRY_COMMAND (--evidence DIRECTORY | --capture DIRECTORY) \
+  [--require-tagged-consumer-contract] [--json]
 rs9 project validate PROJECT [--destinations FILE]
 rs9 project intent PROJECT --destinations FILE --version RELEASE_VERSION
 rs9 adapter homebrew render --normalized FILE --payload-facts FILE \
@@ -150,17 +155,38 @@ rs9 instance init PUBLISHER_ROOT --id INSTANCE_ID \
   [--template TEMPLATE_ID] [--template-version TEMPLATE_VERSION] \
   [--runner RUNNER] [--environment ENVIRONMENT] [--operator-binding BINDING]
 rs9 instance doctor PUBLISHER_ROOT [--json]
+rs9 consumer init PROJECT --id CONSUMER_ID --name NAME --repository OWNER/REPO \
+  --summary SUMMARY --license SPDX --license-file FILE --command ENTRY_COMMAND \
+  --python '>=3.11' --distribution DISTRIBUTION --package FORMULA_NAME \
+  --destinations FILE --destination DESTINATION_ID --version RELEASE_VERSION \
+  [--dry-run] [--resume] [--json]
+rs9 consumer doctor PROJECT --publisher PUBLISHER_ROOT --id CONSUMER_ID \
+  --destinations FILE --destination DESTINATION_ID --package PACKAGE_ID \
+  [--engine-wheel PATH] [--json]
 rs9 instance register PUBLISHER_ROOT --id CONSUMER_ID \
   --project PROJECT --destinations FILE --destination DESTINATION_ID \
   --package PACKAGE_ID [--dry-run] [--expect-plan-sha256 SHA256]
 rs9 instance plan PUBLISHER_ROOT --consumer CONSUMER_ID \
-  --project PROJECT --destinations FILE --version RELEASE_VERSION
+  --project PROJECT --destinations FILE --version RELEASE_VERSION \
+  [--release-evidence CAPTURE] [--require-tagged-consumer-contract] [--json]
+rs9 instance prepare-homebrew PUBLISHER_ROOT --consumer CONSUMER_ID \
+  --project PROJECT --destinations FILE --version RELEASE_VERSION \
+  --release-evidence CAPTURE --output NEW_DIRECTORY
+rs9 instance apply-homebrew PUBLISHER_ROOT --consumer CONSUMER_ID \
+  --project PROJECT --destinations FILE --version RELEASE_VERSION \
+  --release-evidence CAPTURE --tap-root TAP_CHECKOUT \
+  --tap-repository OWNER/TAP --expect-formula-sha256 SHA256 \
+  [--expect-tap-target-sha256 SHA256] [--dry-run]
+rs9 instance inspect-homebrew PUBLISHER_ROOT --consumer CONSUMER_ID \
+  --project PROJECT --destinations FILE --version RELEASE_VERSION \
+  --release-evidence CAPTURE --branch TAP_BRANCH
 rs9 instance plan-upgrade PUBLISHER_ROOT --consumer CONSUMER_ID \
   --project PROJECT --destinations FILE --version RELEASE_VERSION --json > PLAN
 rs9 instance apply-upgrade PUBLISHER_ROOT --consumer CONSUMER_ID \
   --project PROJECT --destinations FILE --version RELEASE_VERSION \
   --plan PLAN [--dry-run]
 rs9 instance github doctor [--engine-wheel PATH]
+rs9 instance github doctor --publisher-root PUBLISHER_ROOT --engine-wheel PATH [--json]
 rs9 instance github plan PUBLISHER_ROOT --engine-wheel PATH --output PLAN
 rs9 instance github apply PUBLISHER_ROOT --plan PLAN --engine-wheel PATH \
   [--operation-id OPERATION_ID]
@@ -255,6 +281,153 @@ bindings and transaction before staging. Take a fresh review after changes
 or an interruption. Registration describes local intent. Remote state and
 publication authority require separate qualification.
 
+Use *consumer init* in an existing project directory to create the three
+closed consumer files for a Python CLI with a universal wheel and a source
+archive. The canonical distribution name defines both asset stems, with
+hyphens replaced by underscores. The generated contract uses v-prefixed
+tags, rejects prereleases, and tests the selected entry point without a
+display. Declare each tagged license file with a separate option. Release
+intake checks those files in the tag. The selected Homebrew destination must
+already exist in the destination manifest. The supplied version validates
+one example resolution. The stored patterns remain version-independent.
+
+Dry run validates the rendered contract and returns file digests without
+writing into the checkout. An exact existing contract remains untouched.
+If interruption leaves only byte-identical files from the proposed
+contract, use *--resume --dry-run* to check which state applies, then
+*--resume* to fill in missing files. Any differing or unexpected file,
+including an abandoned staging file, requires inspection. Review the
+materialized files before committing them and registering the consumer
+with the publisher. GitHub state, artifact
+authenticity and publication qualification require separate observations.
+
+Use `consumer plan` with the same required inputs as `consumer init`, plus
+`--publisher PUBLISHER_ROOT`. The offline preview works before the consumer
+has an RS9 contract. Its JSON includes the proposed release intent and file
+digests, the local consumer outcome, and the publisher's registration outcome.
+If only identical consumer files exist, the preview lists the missing files for
+explicit resume. A conflicting file or publisher state stops the preview.
+The plan records observed local state. It cannot apply changes or establish
+qualification, remote state, or publication authority.
+
+Use `consumer apply` with the same required inputs as `consumer plan`
+and the reviewed `--expect-plan-sha256 SHA256`. It locks both local
+roots, recomputes the plan and persists a private operation binding
+before changing managed files. It verifies the consumer contract
+before registering it with the publisher. After success, a fresh
+preview and apply report a no-op.
+
+If the operation stops, use the original arguments and digest with
+`--resume`. The operation requires the complete binding, the same concrete
+roots and an exact match to an allowed intermediate or completed state.
+The binding records the identities of both private staging directories.
+RS9 can resume its own publisher marker when the original review can be
+reconstructed and every staged entry matches its expected role, bytes and
+managed link. Interrupted single-link writes may contain an exact prefix
+of the expected bytes.
+
+A directory left before the binding completed, a partial binding, a
+foreign marker, or unexpected staging contents requires explicit
+reconciliation. If the managed writes already completed, `--resume` can
+verify both final contracts and finish cleanup without rewriting managed
+files. This closeout reports `reconciled`; a later fresh plan and apply can
+report `noop`. A held result keeps the primary error and includes
+`cleanupPending: true` when staging cleanup remains or could not be
+verified. Resume with the original plan to reconcile staging whose
+ownership the binding proves. Leave unexplained files for explicit
+reconciliation. If the final directory sync fails after binding removal,
+the held result reports `journalRetained: false`. Use a fresh plan to
+verify both completed effects. Qualification, GitHub state and
+publication authority remain separate.
+
+Use `consumer doctor` to read the selected consumer's validated intent and
+registration state. A pending or interrupted result leaves the publisher
+untouched. With an exact local registration, `--engine-wheel` also compares
+that registration against the configured GitHub branch and reports the observed
+commit. Use the JSON receipt to distinguish a matching registration, drift, a
+missing file, and an unknown remote state. Qualification and activation of the
+publisher require their own evidence.
+
+Use `--require-tagged-consumer-contract` with `release inspect` to capture
+or verify the release tag's exact `.rs9/project.toml`, `.rs9/releases.toml`,
+and `.rs9/homebrew.toml` files. Strict intake also recomputes the Git object
+ID for the complete closed `.rs9` directory from its listed blob entries and
+requires it to equal the directory object recorded in the captured tree.
+That recomputation checks the internal consistency of the captured
+GitHub tree listing. The tag and root tree identity come from the
+capture's GitHub observations.
+
+`instance plan` and the three Homebrew commands accept
+`--release-evidence CAPTURE`. Adding `--require-tagged-consumer-contract`
+compares the three captured blob digests with the matching local inputs.
+`instance plan --json` adds a `releaseEvidence` result when a capture is
+supplied. Other adapter inputs and instance destination configuration
+remain separate. Ordinary release inspection preserves archive-only
+verification for releases that predate the consumer contract.
+The installed release inspection runs on POSIX and accepts a `v`-prefixed
+`--tag`. The checkout verifier shown above accepts bare `--version`.
+
+`instance apply-homebrew` always requires tagged consumer input verification.
+It matches the declared destination and an explicitly reviewed formula digest
+before applying to the local checkout's existing `Formula/` directory. A
+missing formula is linked atomically from complete staged bytes. Identical
+bytes and mode give a no-op. Different bytes, unexpected modes, symlinks,
+and conflicting arrivals are refused. This operation creates no Git commit,
+contacts no remote, and does not confer publication authority.
+
+Use the same command with `--dry-run` to check the tagged input, reviewed
+formula, and local tap before applying changes. The result includes
+`dryRun: true` and reports `ready` when the destination is absent,
+`noop` when a matching formula needs no work, or `resume` when a
+complete stage for this exact formula is recoverable. Apply repeats the
+checks and reports `recovered` after completing the interrupted write
+or removing the staging link. An incomplete stage or a stage that fails
+the ownership, inode, mode, or byte checks is preserved for inspection.
+Concurrent local applies to the same `Formula` directory are serialized.
+An overlapping writer receives `HOMEBREW_TAP_BUSY`.
+When reviewing a local target, use `--dry-run --json` and pass its
+`tapTargetSha256` to apply as `--expect-tap-target-sha256`. This binds
+the tap repository label and the two reviewed local directories by device
+and inode. A different checkout or replaced `Formula/` directory requires
+a fresh review. The digest is a local filesystem binding. GitHub identity
+and publication remain governed by the separate remote commands.
+
+`instance inspect-homebrew` reruns local planning and release-evidence
+verification, renders the expected formula in memory, and reads the tap
+repository declared by the selected destination. The command compares the
+Git mode and exact formula bytes at a pinned branch commit. It rereads the
+branch and reports `unknown` if the branch or identity changed during the
+observation. Other results are `match`, `missing`, `drift`, and `unsafe`.
+Drift is a successful observation and does not authorize replacement.
+The result includes formula digests and the tagged-consumer-contract flag.
+It omits the remote file contents and claims no publication authority.
+
+### Review a forward update to an existing tap formula
+
+Start with a release tag that contains the consumer contract. RS9's
+historical `v0.1.0` tag predates that contract. Its archive evidence is
+useful for inspection, while a successor needs its own tagged evidence.
+Confirm that `instance plan` matches the registered consumer. Render the
+successor in a new directory with `instance prepare-homebrew` and the
+`--require-tagged-consumer-contract` option. Use the same evidence and
+strict option with `instance inspect-homebrew`.
+
+For an existing formula, use a fresh tap checkout at the exact observed
+commit. Confirm that its index is clean, the formula is a `100644` entry,
+and the index blob's SHA-256 matches `remote.sha256` in the observation.
+Confirm that the generated file's SHA-256 matches `desired.sha256` and
+review the diff, including version, archive URLs, hashes and native checks.
+An `unsafe` or `unknown` observation needs investigation before review.
+
+Apply the reviewed one-file patch to the isolated Git index with
+`git apply --cached --check` followed by `git apply --cached`. Verify that
+the staged formula matches the reviewed digest and mode and is the only
+staged path. The index operation leaves the worktree untouched. Recheck
+the remote branch before submitting the tap change. If the base changed,
+repeat the observation and review against the new base. A native check of
+the exact formula and its release archives is still required before
+enabling the forward publication lane.
+
 Publisher-root confinement for the instance lane uses POSIX descriptor-relative
 filesystem operations (`dir_fd`/`O_NOFOLLOW`) and is qualified only for that
 scope. No Windows instance-filesystem qualification is claimed by this CLI.
@@ -310,12 +483,17 @@ contract. It operates on an already-existing repository. It does not create a
 repository or bootstrap a branch; those behaviors belong only to the separate
 provisioning contract below.
 
-The GitHub family is opt-in by command name. Ordinary `rs9`, `doctor`,
-`project`, and local `instance` commands remain offline and auth-free.
-`instance github doctor` is also local-only: it reports whether `gh` is
-available and, when supplied, verifies an explicit engine wheel. It does not
-run `gh` or inspect authentication. Human mode reports completion only; use
-`--json` for the availability and engine-binding fields.
+Commands under `instance github`, `instance inspect-homebrew`, and
+`release inspect --capture` inspect GitHub. Local validation, planning,
+and `release inspect --evidence` can run offline without authentication.
+`instance github doctor` by default reports whether `gh` is available
+and optionally verifies the named engine wheel offline. Specify
+`--publisher-root` with `--engine-wheel` to read that publisher's
+configured GitHub branch through the existing read transport. The JSON
+result identifies the observed commit, managed-file comparisons and
+reason. An exact snapshot returns exit 0. Drift, missing files and an
+unknown remote state return exit 1. The observation produces no plan
+file, transaction journal, or publication authority.
 
 The `plan`, `apply`, and `resume` commands require `--engine-wheel PATH`. The
 wheel is opened as a bounded local archive and its raw SHA-256 is recorded;
@@ -418,14 +596,20 @@ Each command takes the positional `PUBLISHER_ROOT` and the required
 GitHub read, validates the local publisher-root and engine binding, and writes
 only an immutable `create`, `adopt-exact`, or `noop` plan. It does not persist
 a plan for `held`, `adoption-required`, malformed, drifted, or unknown remote
-state. The only accepted repository-absence observation is the reader's
-explicit `not-observed-404`; the adapter never infers absence from a missing
-or ambiguous response.
+state. A create plan requires the reader's explicit `not-observed-404`.
+GitHub may return 404 for a repository hidden from the credential.
 
 `provision-apply` requires the exact plan operation ID, current local source
-identity, and the selected engine artifact to match the plan. A `create` plan
-uses the fixed private-repository/managed-README/target-ref sequence before
-the accepted bootstrap handoff. An `adopt-exact` plan is admitted only for the
+identity, and the selected engine artifact to match the plan. Before using a
+`create` plan, it obtains a fresh explicit repository 404. A present,
+conflicting, or unreadable repository holds before journal creation or a write,
+with the reason in the returned result. Keep that result for your records.
+Apply the exact plan again to repeat the check. Resume requires an existing
+journal. The fresh read narrows the race window, and a duplicate-name response
+still closes the create attempt without effect. The local lock serializes
+operations on the publisher root. GitHub branch and anchor reads occur later.
+A verified create attempt uses the fixed private-repository/managed-README/
+target-ref sequence before the accepted bootstrap handoff. An `adopt-exact` plan is admitted only for the
 exact observed repository node and anchor and performs only its bounded target
 ref step before that handoff. A `noop` plan remains journal-free and uses a
 writer that rejects mutation. No arbitrary endpoint, force update, repository
@@ -563,3 +747,14 @@ The CLI does not install consumer packages or claim native runtime acceptance,
 authenticated remote readiness, activation, or publication. A provisioning
 `adopt-exact` result is a bounded protocol outcome for an explicitly observed
 repository; it is not a live qualification, release, or publication claim.
+
+### Historical Homebrew readback
+
+`rs9 release observe-historical-homebrew --project DIRECTORY --destinations FILE
+--evidence CAPTURE --formula FILE --json` matches retained evidence for the
+published RS9 0.1.0 Homebrew formula. Supply the consumer contract and destination
+files from the recorded registration commit, the original release capture
+including the complete tag tree, and the exact formula from the recorded tap
+commit. The command returns a local receipt with publication authority
+disabled and remote state unknown. Future releases use tagged-contract
+inspection.
