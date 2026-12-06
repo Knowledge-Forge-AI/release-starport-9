@@ -33,6 +33,27 @@ PYTHONPATH=src python3 -m rs9 --help
 `python3 -m rs9` is the source entry point. The existing
 `python3 -m rs9.contract` entry point is independent and unchanged.
 
+## Nix
+
+The Nix CLI package uses the released RS9 0.1.0 wheel. It is available for
+`aarch64-darwin`, `x86_64-linux`, and `aarch64-linux`. The published
+[hosted build-and-run checks](https://github.com/Knowledge-Forge-AI/release-starport-9/actions/runs/44766532839)
+built the package and ran `rs9 --version` and `rs9 doctor` on all three systems.
+
+With flakes enabled, choose your system and run the package from the pinned
+source revision.
+
+```sh
+system=aarch64-darwin
+rs9_ref="github:Knowledge-Forge-AI/release-starport-9/43580b4a9cd10945651a581f62e6ceca72af445c#cli.$system.rs9"
+nix run --no-write-lock-file "$rs9_ref" -- --version
+nix run --no-write-lock-file "$rs9_ref" -- doctor
+```
+
+Use `nix profile add --no-write-lock-file "$rs9_ref"` to install the same
+package into your profile. GitHub operations use `gh` from your existing
+environment and your own repository access.
+
 ## Signed Linux repositories
 
 RS9 0.1.0 is available through signed APT, DNF and pacman repositories on
