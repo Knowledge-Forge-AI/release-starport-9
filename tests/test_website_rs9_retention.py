@@ -22,7 +22,8 @@ class Rs9RetentionTests(unittest.TestCase):
         self.root = Path(temporary.name).resolve()
         self.site = self.root / "website"
         self.site.mkdir()
-        for name in pages.WEBSITE_FILES:
+        self.website_files = (*pages.WEBSITE_FILES, "hikari-384.webp")
+        for name in self.website_files:
             (self.site / name).write_bytes(b"site fixture\n")
         (self.site / "CNAME").write_bytes(b"rs9.knowledge-forge.ai\n")
         self.outputs = self.root / "output"
@@ -88,7 +89,9 @@ class Rs9RetentionTests(unittest.TestCase):
                 if member.isdir():
                     directories.add(member.name)
             self.assertEqual({member.name.removeprefix("./") for member in members if member.isfile()},
-                             {*self.files, *pages.WEBSITE_FILES, "site-preservation.json"})
+                             {*self.files, *self.website_files, "site-preservation.json"})
+            for name in self.website_files:
+                self.assertEqual(archive.extractfile("./" + name).read(), (self.site / name).read_bytes())
             for name, body in self.files.items():
                 self.assertEqual(archive.extractfile("./" + name).read(), body)
 

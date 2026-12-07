@@ -29,6 +29,7 @@ SITES = {
     "release-starport-9": "rs9.knowledge-forge.ai",
 }
 WEBSITE_FILES = ("index.html", "styles.css", "main.js", "robots.txt", "CNAME", "hikari.webp")
+RS9_WEBSITE_FILES = (*WEBSITE_FILES, "hikari-384.webp")
 INVENTORY_SHA256 = "83f3792790824c9837260f79a365683b1288709e6f37442df87aac3da0ae530c"
 RS9_INVENTORY_FILE = "rs9-package-inventory.json"
 RS9_PACKAGE_PREFIX = "packages/rs9/"
@@ -346,7 +347,8 @@ def assemble(repository, site_root, output, archive, *, initial_rs9_tree=None):
         write_new(output, name, body)
     with ThreadPoolExecutor(max_workers=4) as executor:
         list(executor.map(retain, inventory.items()))
-    for name in WEBSITE_FILES:
+    website_files = RS9_WEBSITE_FILES if repository == "release-starport-9" else WEBSITE_FILES
+    for name in website_files:
         require(name not in inventory, "WEBSITE_COLLISION")
         write_new(output, name, read_regular(site_root / name, 1024 * 1024))
     source_commit = os.environ.get("GITHUB_SHA", "local-unpublished")
@@ -356,10 +358,10 @@ def assemble(repository, site_root, output, archive, *, initial_rs9_tree=None):
                "protectedPublicBytes": sum(r["bytes"] for r in inventory.values()),
                "protectedInventorySha256": inventory_sha256,
                "packageBodiesChanged": initial_rs9_tree is not None, "packagesRebuilt": False, "signingUsed": False,
-               "websiteFiles": list(WEBSITE_FILES), "previousHosting": previous}
+               "websiteFiles": list(website_files), "previousHosting": previous}
     write_new(output, "site-preservation.json", (json.dumps(receipt, indent=2) + "\n").encode())
     verify_protected(output, inventory)
-    archive_exact(output, [*inventory, *WEBSITE_FILES, "site-preservation.json"], archive, inventory)
+    archive_exact(output, [*inventory, *website_files, "site-preservation.json"], archive, inventory)
     require(admit_previous_deployment(repository, recover_rs9=recover_rs9) == previous, "HOSTING_STATE_CHANGED")
     return receipt
 
@@ -380,7 +382,7 @@ def main():
     except Exception:
         print("SITE_ASSEMBLY_REFUSED:UNCLASSIFIED")
         return 1
-    print("SITE_ASSEMBLY_OK protected=" + str(receipt["protectedFileCount"]) + " website=" + str(len(WEBSITE_FILES) + 1))
+    print("SITE_ASSEMBLY_OK protected=" + str(receipt["protectedFileCount"]) + " website=" + str(len(receipt["websiteFiles"]) + 1))
     return 0
 
 
