@@ -51,7 +51,8 @@ class CurrentDistributionQualificationTests(unittest.TestCase):
         self.assertEqual(WORKFLOW, "rs9-candidate-tests.yml")
         self.assertIn(("wheels", "aarch64-darwin"), REQUIRED_RECEIPTS)
         self.assertEqual(hashlib.sha256((ROOT / "operators/live1/hosted-lanes.json").read_bytes()).hexdigest(), "56f972f168717ccac7b378d62db11895d1b143908c81817f3d3339c08046e13f")
-        self.assertEqual(hashlib.sha256((ROOT / distribution_paths()[0]).read_bytes()).hexdigest(), "0c37ba64fbce0eec188c4c2d2c0e119d9dcf6f2b2833b450c559e341fe128f2a")
+        # ADR 0020 removed only the push trigger (was 0c37ba64...128f2a).
+        self.assertEqual(hashlib.sha256((ROOT / distribution_paths()[0]).read_bytes()).hexdigest(), "5d2bff50be9e24012e97112ce39e5ad578b7fabbe3ac684ede742561479994df")
         for generation in (None, "latest", "../current", {}):
             with self.subTest(generation=generation), self.assertRaises(ContractError) as error:
                 distribution_paths(generation)
