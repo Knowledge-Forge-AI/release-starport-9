@@ -393,6 +393,16 @@ class LiveParsingTest(unittest.TestCase):
         self.assertIn("{ pacman_diag; fail pacman_exit; }", script)
         self.assertIn("then pacman_diag; fail pacman_error; fi", script)
         self.assertNotIn("pacman_diag", render_install_script(count=139, uid=1000, gid=1000))
+        mask = script.index('ln -s /dev/null "/etc/pacman.d/hooks/$h"')
+        unmask = script.index('rm -f -- "/etc/pacman.d/hooks/$h"')
+        install = script.index("-U --noconfirm")
+        self.assertLess(mask, install)
+        self.assertLess(install, unmask)
+        self.assertLess(unmask, script.index("mark pacman"))
+        self.assertIn("for h in 10-openssh-mark-sshd-for-restart.hook; do", script)
+        self.assertNotIn("/etc/pacman.d/hooks/$h",
+                         render_install_script(count=139, uid=1000, gid=1000))
+
         with self.assertRaises(SdkRefusal):
             render_install_script(count=513, uid=1000, gid=1000, live=True)
         with self.assertRaises(SdkRefusal):
@@ -400,6 +410,12 @@ class LiveParsingTest(unittest.TestCase):
         self.assertIn('comm -23 - "$T/removals"', script)
         self.assertIn(" --ask 4 ", script)
         self.assertNotIn("--ask", render_install_script(count=139, uid=1000, gid=1000))
+
+    def test_masked_hook_names_are_plain_hook_files(self):
+        for name in live.MASKED_HOOKS:
+            self.assertRegex(name, live.HOOK_NAME_RE)
+        for bad in ("../x.hook", "x.hook; rm -rf /", "x", "/etc/x.hook", ".hidden.hook"):
+            self.assertIsNone(live.HOOK_NAME_RE.fullmatch(bad), bad)
 
     def test_fetch_live_accepts_only_closed_live_urls(self):
         fetcher = AnonymousFetcher(opener_factory=lambda: self.fail("no network"))
