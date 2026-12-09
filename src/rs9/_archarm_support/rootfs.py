@@ -98,6 +98,49 @@ def inspect_members(path, pin):
             "setIdMembers": len(special), "filesystemExtraction": False}
 
 
+def inspect_members_live(path, *, max_members, max_declared_bytes):
+    """Header-only safety inspection for an unpinned, signature-verified rootfs.
+
+    The structural rules of ``inspect_members`` apply. Pinned counts, the pinned
+    literal-escape list and the pinned set-id list become recorded observations:
+    backslash names are allowed only as regular files, set-id members only as
+    regular files or directories.
+    """
+    seen, special, escapes, hardlinks = set(), [], [], []
+    count = size = roots = 0
+    with tarfile.open(path, "r|gz") as archive:
+        for member in archive:
+            count += 1
+            require(count <= max_members, "ARCHIVE_LIMIT")
+            if member.name in (".", "./") and member.isdir():
+                roots += 1
+                continue
+            name = _relative(member.name)
+            require(name not in seen, "DUPLICATE_MEMBER")
+            seen.add(name)
+            require(member.isfile() or member.isdir() or member.issym() or member.islnk(),
+                    "SPECIAL_MEMBER")
+            require(member.size >= 0, "MEMBER_SIZE")
+            size += member.size
+            require(size <= max_declared_bytes, "ARCHIVE_LIMIT")
+            if "\\" in name:
+                require(member.isfile(), "LITERAL_ESCAPE")
+                escapes.append(name)
+            if member.mode & 0o6000:
+                # Upstream ships set-id files and set-gid directories
+                # (var/log/journal, var/lib/libuuid, ...). Links never.
+                require(member.isfile() or member.isdir(), "SETID_INVENTORY")
+                special.append(name)
+            if member.issym() or member.islnk():
+                target = _link_target(name, member.linkname, hardlink=member.islnk())
+                if member.islnk():
+                    hardlinks.append(target)
+    require(roots <= 1, "ARCHIVE_INVENTORY")
+    require(all(target in seen for target in hardlinks), "HARDLINK_TARGET")
+    return {"members": count, "declaredBytes": size, "literalEscapes": len(escapes),
+            "setIdMembers": len(special), "filesystemExtraction": False}
+
+
 def check_file(path, expected_size, expected_sha):
     path = Path(path)
     try:

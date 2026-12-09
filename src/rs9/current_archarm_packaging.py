@@ -135,6 +135,22 @@ QUALIFIED_INPUTS = {
 }
 
 # Mount/identity classes this producer requests from the lease. The SDK enforces them.
+# Live resolution (spec rs9-archarm-live-resolution-v1alpha1): no third-party
+# digest is pinned. The pinned builder key is the trust root; the lease records
+# exactly what was resolved, and its digest is bound below after acquisition.
+from rs9._archarm_support import live as _live
+LIVE_INPUTS = {
+    "profile": _live.PROFILE,
+    "trust_root_fingerprint": _live.FINGERPRINT,
+    "public_key_sha256": _live.PUBLIC_KEY_SHA256,
+    "mirror": _live.MIRROR,
+    "freshness_floor": _live.DATABASE_FRESHNESS_FLOOR,
+    "third_party_pins": False,
+    "resolution_sha256": None,
+}
+_LIVE_RESOLUTION_KEYS = frozenset({"rootfs", "databases", "freshnessFloor", "packages",
+                                   "allowedRemovals"})
+
 REQUESTED_PROFILES = {
     "builder": {"identity": "runner-numeric-uid-gid", "capabilities": [], "rootfs": "ro", "network": "none",
                 "writable_binds": ["active-product-build-output"], "readonly_binds": []},
@@ -159,7 +175,7 @@ PROVIDER_POLICY = {
 
 ENVIRONMENT_KEYS = frozenset({
     "schema", "generation", "family", "system", "architecture", "platform", "image", "runner_identity",
-    "sdk_records_sha256", "qualified_inputs", "profiles", "provider_policy", "canonical_any_witness_sha256",
+    "sdk_records_sha256", "resolved_inputs", "profiles", "provider_policy", "canonical_any_witness_sha256",
     "cleanup"})
 
 _HEX40 = re.compile(r"[0-9a-f]{40}")
@@ -333,11 +349,10 @@ def _select_sdk_inputs(captures):
     """Select a fixed input identity from the already closed product intents."""
     versions = [intent.get("version") for _, intent, _ in captures
                 if intent.get("project", {}).get("id") == NEBULAR]
-    if versions == ["0.8.0"]:
-        from rs9._archarm_support.successor_20261127 import INPUTS, PROFILE
-        return PROFILE, dict(INPUTS)
-    if versions == ["0.7.1"]:
-        return "historical", dict(QUALIFIED_INPUTS)
+    # Both known Nebular versions resolve live. The pinned profiles remain
+    # loadable by acquire_sdk as historical records but are off the gate path.
+    if versions in (["0.8.0"], ["0.7.1"]):
+        return _live.PROFILE, dict(LIVE_INPUTS)
     raise ContractError("CONTEXT_INVALID", "No qualified ArchARM input profile for these intents",
                         details={"substage": "context", "reason": "captures"})
 
@@ -374,7 +389,7 @@ def _validate_context(context: Any) -> dict[str, Any]:
     if sorted(ids, key=str) != sorted(REQUIRED_PRODUCTS):
         raise ContractError("CONTEXT_INVALID", "Captures differ from the four required products",
                             details={"substage": "context", "reason": "captures"})
-    sdk_input_profile, qualified_inputs = _select_sdk_inputs(captures)
+    sdk_input_profile, sdk_inputs = _select_sdk_inputs(captures)
     if context["client"] is None:
         raise ContractError("CONTEXT_INVALID", "Authenticated public client required", details={"substage": "context"})
     binding = context["binding"]
@@ -393,7 +408,7 @@ def _validate_context(context: Any) -> dict[str, Any]:
                             details={"substage": "context", "reason": "producer-provenance"})
     return {"repository": repository, "scratch": scratch, "captures": list(captures), "commit": commit,
             "run_id": producer["run_id"], "attempt": producer["attempt"],
-            "sdk_input_profile": sdk_input_profile, "qualified_inputs": qualified_inputs}
+            "sdk_input_profile": sdk_input_profile, "sdk_inputs": sdk_inputs}
 
 
 def _authenticate_captures(captures) -> None:
@@ -514,6 +529,75 @@ def _sdk_cleanup_readback(lease: Any) -> dict[str, Any]:
     return {"status": "pass"}
 
 
+def _validate_live_records(records, uid, gid, image) -> tuple[Mapping[str, Any], bool]:
+    """Closed readback of a live-resolution lease (schema v2)."""
+    LIVE_FLAG_KEYS, LIVE_LEASE_SCHEMA = _live.FLAG_KEYS, _live.LEASE_SCHEMA
+
+    def refuse():
+        raise ContractError("ARCHARM_SDK_LEASE", "SDK lease readback is not a complete live resolution",
+                            details={"substage": "sdk-lease-readback"})
+
+    def hex64(value):
+        return isinstance(value, str) and _HEX64.fullmatch(value) is not None
+
+    def count(value):
+        return type(value) is int and value >= 0
+
+    if not isinstance(records, Mapping):
+        refuse()
+    flags, assertions = records.get("flags"), records.get("assertions")
+    identity, resolution, counts = records.get("identity"), records.get("resolution"), records.get("counts")
+    if (records.get("schema") != LIVE_LEASE_SCHEMA or records.get("state") != "ready"
+            or records.get("refusal") is not None
+            or records.get("platform") != PLATFORM or records.get("generation") != CURRENT_GENERATION
+            or records.get("profile") != _live.PROFILE
+            or (image is not None and records.get("imageId") != image)
+            or not isinstance(flags, Mapping) or set(flags) != set(LIVE_FLAG_KEYS)
+            or not all(v is True for v in flags.values())
+            or not isinstance(assertions, Mapping) or any(assertions.get(k) is not False for k in SDK_ASSERTIONS_FALSE)
+            or not isinstance(identity, Mapping) or (identity.get("uid"), identity.get("gid")) != (uid, gid)
+            or not isinstance(counts, Mapping) or set(counts) != set(_live.COUNT_KEYS)
+            or not all(count(counts[k]) for k in _live.COUNT_KEYS)
+            or not isinstance(resolution, Mapping) or set(resolution) != _LIVE_RESOLUTION_KEYS):
+        refuse()
+    rootfs, databases, packages = resolution["rootfs"], resolution["databases"], resolution["packages"]
+    removals = resolution["allowedRemovals"]
+    if (not isinstance(rootfs, Mapping) or not hex64(rootfs.get("sha256"))
+            or not hex64(rootfs.get("signatureSha256")) or not count(rootfs.get("bytes"))
+            or resolution["freshnessFloor"] != _live.DATABASE_FRESHNESS_FLOOR
+            or not isinstance(databases, Mapping) or set(databases) != set(_live.REPOSITORIES)
+            or not isinstance(packages, list) or not 0 < len(packages) <= _live.MAX_LIVE_PACKAGES
+            or not isinstance(removals, list)
+            or not all(isinstance(n, str) and _live.NAME_RE.fullmatch(n) for n in removals)):
+        refuse()
+    for record in databases.values():
+        if (not isinstance(record, Mapping) or not hex64(record.get("sha256"))
+                or not count(record.get("bytes")) or not count(record.get("entries"))
+                or type(record.get("newestBuildDate")) is not int
+                or record["newestBuildDate"] < _live.DATABASE_FRESHNESS_FLOOR):
+            refuse()
+    names, total = set(), 0
+    for row in packages:
+        if not isinstance(row, Mapping):
+            refuse()
+        name, version, arch = row.get("name"), row.get("version"), row.get("architecture")
+        if (not hex64(row.get("sha256")) or row.get("repository") not in _live.REPOSITORIES
+                or not isinstance(name, str) or not _live.NAME_RE.fullmatch(name) or name in names
+                or not isinstance(version, str) or not _live.VERSION_RE.fullmatch(version)
+                or arch not in _live.ARCHITECTURES
+                or row.get("filename") != f"{name}-{version}-{arch}.pkg.tar.xz"
+                or type(row.get("bytes")) is not int or not 0 < row["bytes"] <= _live.MAX_LIVE_PACKAGE_FILE_BYTES):
+            refuse()
+        names.add(name)
+        total += row["bytes"]
+    if not (counts["packagesPlanned"] == counts["packagesDownloaded"]
+            == counts["packageSignaturesVerified"] == len(packages)
+            and counts["packageBytesPlanned"] == total):
+        refuse()
+    receipts = records.get("hostReceiptCount")
+    return records, type(receipts) is int and receipts > 0
+
+
 def _validate_lease(lease: Any, uid: int, gid: int, expected_inputs=QUALIFIED_INPUTS) -> tuple[Mapping[str, Any], bool]:
     """Typed lease identity plus its closed ready readback; returns (records, executed)."""
     image = getattr(lease, "image", None)
@@ -524,6 +608,8 @@ def _validate_lease(lease: Any, uid: int, gid: int, expected_inputs=QUALIFIED_IN
         raise ContractError("ARCHARM_SDK_LEASE", "SDK lease differs from the verified runner identity or API",
                             details={"substage": "sdk-lease"})
     records = _lease_records(lease)
+    if isinstance(expected_inputs, Mapping) and expected_inputs.get("profile") == _live.PROFILE:
+        return _validate_live_records(records, uid, gid, getattr(lease, "image", None))
     flags = records.get("flags") if records is not None else None
     assertions = records.get("assertions") if records is not None else None
     identity = records.get("identity") if records is not None else None
@@ -559,7 +645,7 @@ class _ArmProducer:
         self.captures, self.commit = inputs["captures"], inputs["commit"]
         self.run_id, self.attempt = inputs["run_id"], inputs["attempt"]
         self.sdk_input_profile = inputs["sdk_input_profile"]
-        self.qualified_inputs = inputs["qualified_inputs"]
+        self.sdk_inputs = inputs["sdk_inputs"]
         self.client = context["client"]
         self.any_token = None
         self.sdk_manager = None
@@ -593,7 +679,7 @@ class _ArmProducer:
             "schema": ENVIRONMENT_SCHEMA, "generation": CURRENT_GENERATION, "family": FAMILY, "system": SYSTEM,
             "architecture": ARCHITECTURE, "platform": None, "image": None,
             "runner_identity": {"uid": uid, "gid": gid}, "sdk_records_sha256": None,
-            "qualified_inputs": dict(self.qualified_inputs), "profiles": REQUESTED_PROFILES,
+            "resolved_inputs": dict(self.sdk_inputs), "profiles": REQUESTED_PROFILES,
             "provider_policy": PROVIDER_POLICY, "canonical_any_witness_sha256": None, "cleanup": {}}
 
     # ---- bookkeeping
@@ -702,11 +788,17 @@ class _ArmProducer:
                               uid=self.uid, gid=self.gid, input_profile=self.sdk_input_profile)
         self.sdk_manager = manager
         self.lease = stack.enter_context(_held(manager, self.cleanup["sdk"], success_status="exited"))
-        records, executed = _validate_lease(self.lease, self.uid, self.gid, self.qualified_inputs)
+        records, executed = _validate_lease(self.lease, self.uid, self.gid, self.sdk_inputs)
         try:
             records_sha256 = digest(canonical(records))
         except (TypeError, ValueError, ContractError):
             records_sha256 = None
+        if records.get("resolution") is not None:
+            try:
+                self.environment["resolved_inputs"]["resolution_sha256"] = digest(
+                    canonical(records["resolution"]))
+            except (TypeError, ValueError, ContractError):
+                self.environment["resolved_inputs"]["resolution_sha256"] = None
         self.environment.update(platform=self.lease.platform, image=self.lease.image, sdk_records_sha256=records_sha256)
         if executed and all(receipt.executed for receipt in self.host.receipts[mark:]):
             self._set(ENV_GATE, "pass")

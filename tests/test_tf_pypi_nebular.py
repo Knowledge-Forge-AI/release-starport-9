@@ -1886,14 +1886,18 @@ class NebularPyPIContractTests(unittest.TestCase):
         from rs9.tf_pypi_nebular import _nebular_import_closure_paths
 
         closure_paths = _nebular_import_closure_paths(ROOT)
+        # Live Arch Linux ARM resolution replaced the 20261126/20261127 pin
+        # profiles in the producer's closure with the live profile module.
         successors = {
             "src/rs9/evidence_profile_roles.py",
             "src/rs9/_archarm_support/successor_20261120.py",
-            "src/rs9/_archarm_support/successor_20261126.py",
-            "src/rs9/_archarm_support/successor_20261127.py",
+            "src/rs9/_archarm_support/live.py",
         }
         for path in successors:
             self.assertEqual(closure_paths.count(path), 1)
+        for path in ("src/rs9/_archarm_support/successor_20261126.py",
+                     "src/rs9/_archarm_support/successor_20261127.py"):
+            self.assertNotIn(path, closure_paths)
         historical_paths = [path for path in closure_paths if path not in successors]
         self.assertEqual(len(historical_paths), 140)
         self.assertEqual(hashlib.sha256(json.dumps(historical_paths, separators=(",", ":")).encode()).hexdigest(),

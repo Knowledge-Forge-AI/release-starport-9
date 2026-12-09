@@ -34,7 +34,7 @@ INSTALLER_ENV = ("PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C", "HOME=/root")
 CLIENT_ENV = ("PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C", "HOME=/root")
 WORKER_ENV = ("PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C", "HOME=/tmp/home", "TMPDIR=/tmp")
 CLIENT_CMD = ("/usr/bin/sleep", "infinity")
-ROLES = ("installer", "builder", "repository", "client")
+ROLES = ("installer", "builder", "repository", "client", "planner")
 
 
 @dataclass(frozen=True)
@@ -61,6 +61,11 @@ def profile_for(role, user):
         return Profile(role, "0:0", CAP_ADD, False,
                        {} if role == "installer" else {"/tmp": TMPFS_OPTIONS},
                        INSTALLER_MEMORY if role == "installer" else CLIENT_MEMORY)
+    if role == "planner":
+        # Live profile only: reads host-fetched databases and prints a plan.
+        # Root on a disposable layer, no capabilities, network none like every role.
+        require(user == "0:0", "ROLE_PROFILE")
+        return Profile(role, "0:0", (), False, {}, INSTALLER_MEMORY)
     require(isinstance(user, str) and user != "0:0" and not user.startswith("0:")
             and not user.endswith(":0"), "ROLE_PROFILE")
     return Profile(role, user, (), True, {"/tmp": TMPFS_OPTIONS}, RUNTIME_MEMORY)
@@ -120,6 +125,11 @@ def expected(*, name, image, profile, label_values, env, binds, workdir, cmd, co
 
 def installer_binds(inputs_dir):
     return (Bind(str(inputs_dir), INPUTS_TARGET, True),)
+
+
+def planner_binds(plan_dir):
+    from rs9._archarm_support.live import PLAN_TARGET
+    return (Bind(str(plan_dir), PLAN_TARGET, True),)
 
 
 def _falsy(value):

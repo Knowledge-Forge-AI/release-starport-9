@@ -67,16 +67,22 @@ from rs9._archarm_support.docker import (FIXED_ENV, HEX64_RE, IMAGE_ID_RE, Docke
                                          image_identity, parse_id, presence)
 from rs9._archarm_support.evidence import UntrustedEvidence, ingest_tree
 from rs9._archarm_support.fetch import AnonymousFetcher
+from rs9._archarm_support import live as _live
 from rs9._archarm_support.origin import MODULE_NATIVE_QUALIFIED
-from rs9._archarm_support.pins import PinBundle, load_qualified_pins
+from rs9._archarm_support.pins import (MAX_SIGNATURE_BYTES, PIN_DIR, PinBundle,
+                                       load_qualified_pins)
+from rs9._archarm_support.fetch import MAX_ROOTFS_BYTES
 from rs9._archarm_support.profiles import (CLIENT_CMD, CLIENT_ENV, INSTALLER_ENV, PLATFORM,
                                            Bind, create_argv, expected, installer_binds,
-                                           labels as role_labels, profile_for, verify_container,
+                                           labels as role_labels, planner_binds, profile_for,
+                                           verify_container,
                                            verify_state, worker_env)
 from rs9._archarm_support.refusal import SdkRefusal, require
-from rs9._archarm_support.rootfs import FINGERPRINT, check_file, check_gpg_status, inspect_members
+from rs9._archarm_support.rootfs import (FINGERPRINT, check_file, check_gpg_status,
+                                         inspect_members, inspect_members_live)
 from rs9._archarm_support.scripts import (GUEST_ACCOUNT, GUEST_HOME, INSTALL_FAILURES,
-                                          INSTALL_PREFIX, INSTALL_STAGES, PACMAN_CONF,
+                                          INSTALL_PREFIX, INSTALL_STAGES,
+                                          LIVE_INSTALL_FAILURES, LIVE_INSTALL_STAGES, PACMAN_CONF,
                                           PREAMBLE_ARG0, SEVEN_CAPS_MASK, ZERO_CAPS,
                                           installer_cmd, parse_tokens, preamble_argv,
                                           render_preamble, strip_attestation, valid_id)
@@ -86,6 +92,7 @@ __all__ = ["acquire_sdk", "ArchArmSDK", "ArchArmBuilderRunner", "ArchArmReposito
            "PROBE_OUTPUT_TARGET", "LEASE_SCHEMA"]
 
 LEASE_SCHEMA = "rs9.archarm-sdk-lease.v1"
+LIVE_LEASE_SCHEMA = _live.LEASE_SCHEMA
 PROBE_OUTPUT_TARGET = "/srv/rs9/probe-output"
 RUN_ID_RE = re.compile(r"[1-9][0-9]{0,19}")
 SOURCE_SHA_RE = re.compile(r"[0-9a-f]{40}")
@@ -112,6 +119,11 @@ FLAG_KEYS = ("nativeArmHost", "nativeArmEngine", "rootfsSignatureVerified",
              "sdkImageCommitted", "installerRemoved")
 COUNT_KEYS = ("packagesPinned", "packageBytesPinned", "packagesDownloaded",
               "packageSignaturesVerified")
+LIVE_INSTALL_FLAGS = dict(_live.INSTALL_FLAGS)
+LIVE_FLAG_KEYS = _live.FLAG_KEYS
+LIVE_COUNT_KEYS = _live.COUNT_KEYS
+if tuple(LIVE_INSTALL_FLAGS) != LIVE_INSTALL_STAGES:
+    raise ImportError("live install stages and flags differ")
 ASSERTIONS = MappingProxyType({"signingSecretsUsed": False, "publicationAuthority": False,
                                "productionKeysAuthorized": False, "productQualification": False,
                                "moduleNativeQualified": MODULE_NATIVE_QUALIFIED})
@@ -163,11 +175,24 @@ class _Seams:
     pins_loader: Callable[[], PinBundle]
     runner_identity: Callable[[], tuple]
     nonce: Callable[[], str]
+    live: bool = False
 
 
 def _real_seams(input_profile="historical"):
     # Named, source-bound profiles only. The historical loader and its origin
     # remain immutable; no arbitrary path/loader is accepted by the public API.
+    if input_profile == _live.PROFILE:
+        def inspect_live(path):
+            return inspect_members_live(path, max_members=_live.MAX_ROOTFS_MEMBERS,
+                                        max_declared_bytes=_live.MAX_ROOTFS_DECLARED_BYTES)
+
+        def no_pins():
+            raise SdkRefusal("PIN_FILE")
+
+        return _Seams(fetcher=AnonymousFetcher(), inspect_rootfs=inspect_live,
+                      pins_loader=no_pins,
+                      runner_identity=lambda: (os.getuid(), os.getgid()),
+                      nonce=lambda: uuid.uuid4().hex[:12], live=True)
     if input_profile == "historical":
         loader = load_qualified_pins
         from rs9._archarm_support.origin import ORIGIN_FILES
@@ -380,6 +405,23 @@ class ArchArmSDK:
     def records(self) -> dict:
         """Closed public lease facts (no paths, names or host account data)."""
         s = self._s
+        if s.seams.live:
+            return copy.deepcopy({
+                "schema": LIVE_LEASE_SCHEMA, "generation": CURRENT_GENERATION,
+                "platform": PLATFORM, "profile": _live.PROFILE,
+                "state": s.state, "runId": s.context["runId"], "runAttempt": 1,
+                "sourceSha": s.context["sourceSha"],
+                "imageId": s.records["sdk"].id, "baseImageId": s.records["base"].id,
+                "identity": {"uid": s.uid, "gid": s.gid, "guestAccount": GUEST_ACCOUNT,
+                             "guestHome": GUEST_HOME},
+                "resolution": dict(s.resolution), "counts": dict(s.counts),
+                "flags": dict(s.flags),
+                "hostReceiptCount": (len(s.docker.receipts) if s.docker else 0) + s.host_receipts,
+                "roleContainers": len(s.role_records),
+                "refusal": s.refusal,
+                "cleanupComplete": s.cleanup_complete,
+                "assertions": dict(ASSERTIONS),
+            })
         return copy.deepcopy({
             "schema": LEASE_SCHEMA, "generation": CURRENT_GENERATION, "platform": PLATFORM,
             "state": s.state, "runId": s.context["runId"], "runAttempt": 1,
@@ -437,6 +479,9 @@ class ArchArmSDK:
     # -- preparation (eager) ------------------------------------------------------
     def _prepare(self):
         s = self._s
+        if s.seams.live:
+            self._prepare_live()
+            return
         pins = s.seams.pins_loader()
         require(isinstance(pins, PinBundle), "PIN_FILE")
         s.pins_qualified = pins.qualified is True
@@ -585,6 +630,226 @@ class ArchArmSDK:
         require(cleanup_container(docker, installer), "CLEANUP_INCOMPLETE")
         s.flags["installerRemoved"] = True
 
+    def _prepare_live(self):
+        """Live resolution (spec rs9-archarm-live-resolution-v1alpha1).
+
+        Host: signed rootfs, unsigned databases (version choice only, freshness
+        floor), every planned package checked against its database digest and
+        its embedded signature by the pinned key. Containers: an offline planner
+        prints the full-upgrade plan; the offline installer installs exactly the
+        verified files. No container ever has a network.
+        """
+        s = self._s
+        certificate = PIN_DIR / _live.CERT_NAME
+        check_file(certificate, _live.PUBLIC_KEY_BYTES, _live.PUBLIC_KEY_SHA256)
+        host = s.host
+
+        missing = [tool for tool in ("docker", "gpgv", "uname") if host.which(tool) is None]
+        if missing:
+            raise NativePrerequisiteUnavailable("Fixed host tools are unavailable",
+                                                missing_tools=missing)
+        receipt = executed_receipt(bounded_runner(host, 30).run(["uname", "-s", "-m"],
+                                                                env=dict(FIXED_ENV)))
+        s.host_receipts += 1
+        require(receipt.exit_code == 0 and receipt.stdout_bytes.strip() == b"Linux aarch64",
+                "NATIVE_ARM_HOST")
+        s.flags["nativeArmHost"] = True
+
+        layout = Layout(s.work, 0)
+        s.layout = layout
+        try:
+            layout.work.mkdir(mode=0o700)
+        except OSError:
+            raise SdkRefusal("FRESH_WORK_ROOT") from None
+        s.workspace_created = True
+        for directory in (layout.home, layout.docker_home, layout.rootfs_dir, layout.inputs,
+                          layout.pkg_dir, layout.key_dir, layout.plan_dir, layout.sync_dir):
+            directory.mkdir(mode=0o700)
+        with (layout.home / "common.conf").open("x"):
+            pass
+        docker = DockerCli(host, layout.docker_home)
+        s.docker = docker
+
+        code, out = docker(["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"])
+        require(code == 0 and out.strip() == b"linux/arm64", "NATIVE_ARM_ENGINE")
+        code, out = docker(["info", "--format", "{{.OSType}}/{{.Architecture}}"])
+        require(code == 0 and out.strip() in (b"linux/aarch64", b"linux/arm64"),
+                "NATIVE_ARM_ENGINE")
+        s.flags["nativeArmEngine"] = True
+        for record in (s.records["base"], s.records["sdk"]):
+            require(not presence(docker, "image", record.name), "OWNED_NAME_COLLISION")
+        for record in (s.records["installer"], s.records["planner"]):
+            require(not presence(docker, "container", record.name), "OWNED_NAME_COLLISION")
+
+        gpg_env = {"HOME": str(layout.home), **FIXED_ENV}
+        fetcher = s.seams.fetcher
+        clock = _monotonic
+
+        # Rootfs: upstream replaces "latest" in place, so a signature failure
+        # may be a replacement between the two requests. Retry the pair once.
+        for attempt in (1, 2):
+            rootfs_bytes, rootfs_sha = fetcher.fetch_live(
+                _live.ROOTFS_URL, layout.rootfs, MAX_ROOTFS_BYTES, clock() + 900)
+            sig_bytes, sig_sha = fetcher.fetch_live(
+                _live.ROOTFS_URL + ".sig", layout.rootfs_sig, MAX_SIGNATURE_BYTES, clock() + 300)
+            try:
+                status = self._gpgv(layout.rootfs_sig, layout.rootfs, certificate, gpg_env, 600,
+                                    "ROOTFS_SIGNATURE")
+                break
+            except SdkRefusal:
+                if attempt == 2:
+                    raise
+                layout.rootfs.unlink()
+                layout.rootfs_sig.unlink()
+        s.flags["rootfsSignatureVerified"] = True
+        observed = s.seams.inspect_rootfs(layout.rootfs)
+        s.flags["rootfsHeadersSafe"] = True
+        s.resolution["rootfs"] = {"bytes": rootfs_bytes, "sha256": rootfs_sha,
+                                  "signatureBytes": sig_bytes, "signatureSha256": sig_sha,
+                                  "signatureTime": _signature_time(status),
+                                  "members": observed["members"],
+                                  "declaredBytes": observed["declaredBytes"],
+                                  "literalEscapes": observed["literalEscapes"],
+                                  "setIdMembers": observed["setIdMembers"]}
+
+        databases, database_records = {}, {}
+        deadline = clock() + 900
+        for repository in _live.REPOSITORIES:
+            path = layout.database(repository)
+            size, sha = fetcher.fetch_live(_live.database_url(repository), path,
+                                           _live.MAX_DATABASE_BYTES, deadline)
+            entries, newest, skipped = _live.parse_database(path, repository)
+            _live.check_fresh(newest)
+            databases[repository] = entries
+            database_records[repository] = {"bytes": size, "sha256": sha, "entries": len(entries),
+                                            "skippedEntries": skipped, "newestBuildDate": newest}
+        s.resolution["databases"] = database_records
+        s.resolution["freshnessFloor"] = _live.DATABASE_FRESHNESS_FLOOR
+        s.flags["databasesFresh"] = True
+        with layout.planner_conf.open("x") as stream:
+            stream.write(_live.PLANNER_PACMAN_CONF)
+        for path in (layout.planner_conf, *(layout.database(r) for r in _live.REPOSITORIES)):
+            os.chmod(path, 0o644)
+        for directory in (layout.sync_dir, layout.plan_dir):
+            os.chmod(directory, 0o755)
+
+        base = s.records["base"]
+        base.requested = True
+        code, out = docker(["import", "--platform", PLATFORM, str(layout.rootfs), base.name],
+                           timeout=900)
+        require(code == 0, "IMPORT_FAILED")
+        base.id = parse_id(out, IMAGE_ID_RE, "IMPORT_FAILED")
+        require(image_identity(docker, base.name, "IMAGE_IDENTITY") == base.id, "IMAGE_IDENTITY")
+        s.flags["baseImageImported"] = True
+
+        planner = s.records["planner"]
+        spec = dict(name=planner.name, image=base.id, profile=profile_for("planner", "0:0"),
+                    label_values=planner.labels, env=INSTALLER_ENV,
+                    binds=planner_binds(layout.plan_dir), workdir="/", cmd=_live.planner_cmd())
+        planner.requested = True
+        code, out = docker(create_argv(**spec), timeout=180)
+        require(code == 0, "PLANNER_CREATE")
+        planner.id = parse_id(out, HEX64_RE, "PLANNER_CREATE")
+        doc = container_doc(docker, planner.name, "PLANNER_HOST_CONFIG")
+        verify_container(doc, expected(**spec, container_id=planner.id), "PLANNER_HOST_CONFIG")
+        verify_state(doc, state="created", label="PLANNER_HOST_CONFIG")
+        s.flags["plannerHostConfigVerified"] = True
+        code, out = docker(["start", "--attach", planner.id], timeout=_live.PLANNER_SECONDS,
+                           limit=_live.MAX_PLAN_BYTES)
+        plan = _live.parse_plan(out, databases)
+        require(code == 0, "PLAN_INCOMPLETE")
+        doc = container_doc(docker, planner.id, "PLAN_STATE")
+        require(doc.get("Id") == planner.id, "PLAN_STATE")
+        verify_state(doc, state="exited", exit_code=0, label="PLAN_STATE")
+        s.flags["planBounded"] = True
+        require(cleanup_container(docker, planner), "CLEANUP_INCOMPLETE")
+        s.flags["plannerRemoved"] = True
+        s.counts["packagesPlanned"] = len(plan)
+        s.counts["packageBytesPlanned"] = sum(entry["bytes"] for entry in plan)
+
+        layout.count = len(plan)
+        deadline = clock() + _live.LIVE_DOWNLOAD_SECONDS
+        for index, entry in enumerate(plan):
+            fetcher.fetch(_live.package_url(entry["repository"], entry["filename"]),
+                          layout.package(index), entry["bytes"], entry["sha256"], deadline,
+                          rootfs_url=_live.ROOTFS_URL)
+            with layout.signature(index).open("xb") as stream:
+                stream.write(_live.decode_signature(entry))
+            s.counts["packagesDownloaded"] = index + 1
+        s.flags["packageDigestsMatchDatabase"] = True
+        for index in range(len(plan)):
+            self._gpgv(layout.signature(index), layout.package(index), certificate, gpg_env, 300,
+                       "PACKAGE_SIGNATURE")
+            s.counts["packageSignaturesVerified"] = index + 1
+        s.flags["packageSignaturesVerified"] = True
+        s.resolution["packages"] = [
+            {key: entry[key] for key in ("repository", "name", "version", "architecture",
+                                         "filename", "bytes", "sha256", "buildDate")}
+            for entry in plan]
+
+        with layout.pacman_conf.open("x") as stream:
+            stream.write(PACMAN_CONF)
+        with layout.plan_file.open("x") as stream:
+            stream.write("".join(f"{entry['name']} {entry['version']}\n" for entry in plan))
+        removals = _live.allowed_removals(plan)
+        with layout.removals_file.open("x") as stream:
+            stream.write("".join(f"{name}\n" for name in removals))
+        s.resolution["allowedRemovals"] = removals
+        certificate_bytes = certificate.read_bytes()
+        require(len(certificate_bytes) == _live.PUBLIC_KEY_BYTES, "INPUT_FILE")
+        with layout.cert_copy.open("xb") as stream:
+            stream.write(certificate_bytes)
+        check_file(layout.cert_copy, _live.PUBLIC_KEY_BYTES, _live.PUBLIC_KEY_SHA256)
+        for index, entry in enumerate(plan):
+            check_file(layout.package(index), entry["bytes"], entry["sha256"])
+        require(set(os.listdir(layout.pkg_dir)) == layout.package_names()
+                and set(os.listdir(layout.key_dir)) == {layout.cert_copy.name}
+                and set(os.listdir(layout.inputs)) == {"pkg", "key", "pacman.conf", "plan.txt",
+                                                       "removals.txt"},
+                "INPUT_SET")
+        for path in [layout.pacman_conf, layout.plan_file, layout.removals_file, layout.cert_copy,
+                     *(layout.package(i) for i in range(len(plan))),
+                     *(layout.signature(i) for i in range(len(plan)))]:
+            os.chmod(path, 0o644)
+        for directory in (layout.pkg_dir, layout.key_dir, layout.inputs):
+            os.chmod(directory, 0o755)
+
+        installer = s.records["installer"]
+        spec = dict(name=installer.name, image=base.id, profile=profile_for("installer", "0:0"),
+                    label_values=installer.labels, env=INSTALLER_ENV,
+                    binds=installer_binds(layout.inputs), workdir="/",
+                    cmd=installer_cmd(count=len(plan), uid=s.uid, gid=s.gid, live=True))
+        installer.requested = True
+        code, out = docker(create_argv(**spec), timeout=180)
+        require(code == 0, "INSTALLER_CREATE")
+        installer.id = parse_id(out, HEX64_RE, "INSTALLER_CREATE")
+        doc = container_doc(docker, installer.name, "INSTALLER_HOST_CONFIG")
+        verify_container(doc, expected(**spec, container_id=installer.id), "INSTALLER_HOST_CONFIG")
+        verify_state(doc, state="created", label="INSTALLER_HOST_CONFIG")
+        s.flags["installerHostConfigVerified"] = True
+        code, out = docker(["start", "--attach", installer.id], timeout=_live.INSTALLER_SECONDS,
+                           limit=4096)
+        done, failure = parse_tokens(out, INSTALL_PREFIX, LIVE_INSTALL_STAGES,
+                                     LIVE_INSTALL_FAILURES, "INSTALL_OUTPUT")
+        for stage in done:
+            s.flags[LIVE_INSTALL_FLAGS[stage]] = True
+        if failure is not None:
+            raise SdkRefusal("INSTALL_" + failure.upper())
+        require(code == 0 and tuple(done) == LIVE_INSTALL_STAGES, "INSTALL_INCOMPLETE")
+        doc = container_doc(docker, installer.id, "INSTALL_STATE")
+        require(doc.get("Id") == installer.id, "INSTALL_STATE")
+        verify_state(doc, state="exited", exit_code=0, label="INSTALL_STATE")
+
+        sdk = s.records["sdk"]
+        sdk.requested = True
+        code, out = docker(["commit", installer.id, sdk.name], timeout=900)
+        require(code == 0, "COMMIT_FAILED")
+        sdk.id = parse_id(out, IMAGE_ID_RE, "COMMIT_FAILED")
+        require(image_identity(docker, sdk.name, "IMAGE_IDENTITY") == sdk.id, "IMAGE_IDENTITY")
+        s.flags["sdkImageCommitted"] = True
+        require(cleanup_container(docker, installer), "CLEANUP_INCOMPLETE")
+        s.flags["installerRemoved"] = True
+
     def _gpgv(self, signature, payload, certificate, env, seconds, label):
         s = self._s
         receipt = executed_receipt(bounded_runner(s.host, seconds).run(
@@ -593,6 +858,7 @@ class ArchArmSDK:
         s.host_receipts += 1
         require(len(receipt.stdout_bytes) <= 8192, label)
         check_gpg_status(receipt.exit_code, receipt.stdout_bytes, FINGERPRINT, label)
+        return receipt.stdout_bytes
 
     # -- cleanup ------------------------------------------------------------------
     def _cleanup(self):
@@ -603,7 +869,8 @@ class ArchArmSDK:
         try:
             docker = s.docker
             if docker is not None:
-                for record in [*reversed(s.role_records), s.records["installer"]]:
+                for record in [*reversed(s.role_records), s.records["installer"],
+                               s.records["planner"]]:
                     if not cleanup_container(docker, record):
                         s.cleanup_complete = False
                         return False
@@ -732,8 +999,9 @@ class _State:
         self.host_receipts = 0
         self.pins_qualified = False
         self.digests = {}
-        self.counts = {k: 0 for k in COUNT_KEYS}
-        self.flags = {k: False for k in FLAG_KEYS}
+        self.resolution = {}
+        self.counts = {k: 0 for k in (LIVE_COUNT_KEYS if seams.live else COUNT_KEYS)}
+        self.flags = {k: False for k in (LIVE_FLAG_KEYS if seams.live else FLAG_KEYS)}
         self.role_records = []
         self.clients = []
         self.records = {
@@ -741,7 +1009,19 @@ class _State:
             "sdk": Record("image", "rs9-archarm-sdk:" + self.suffix),
             "installer": Record("container", "rs9-archarm-installer-" + self.suffix,
                                 role_labels(context, nonce, "installer")),
+            "planner": Record("container", "rs9-archarm-planner-" + self.suffix,
+                              role_labels(context, nonce, "planner")),
         }
+
+
+def _signature_time(status):
+    """VALIDSIG signature timestamp (field 4) from an already accepted gpgv status."""
+    for line in status.decode("ascii").splitlines():
+        fields = line.split()
+        if len(fields) >= 5 and fields[1] == "VALIDSIG":
+            require(fields[4].isdigit() and len(fields[4]) <= 12, "ROOTFS_SIGNATURE")
+            return int(fields[4])
+    raise SdkRefusal("ROOTFS_SIGNATURE")
 
 
 # --------------------------------------------------------------------------- runners

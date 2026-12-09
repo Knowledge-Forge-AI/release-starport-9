@@ -1,7 +1,8 @@
 # Arch Linux ARM live resolution v1alpha1
 
-Status: proposed (2026-12-09). Reviewed once (findings folded in below).
-Nothing here is implemented. Replaces the rejected
+Status: implemented (2026-12-09), not yet run on a native host. Reviewed
+once before implementation (findings folded in below). The first live run
+is the qualification; "What would make this wrong" lists what it must show. Replaces the rejected
 `rs9-archarm-input-store-v1alpha1.md`. Follows up on the pin decay recorded in
 ADR 0020, which is on branch `claude/gate-on-current-distribution` and should
 merge first.
@@ -93,39 +94,58 @@ generation. The project does not store or serve third-party binaries.
    - Inspect the tar headers with fixed source bounds instead of pin values:
      `MAX_ROOTFS_MEMBERS` and `MAX_ROOTFS_DECLARED_BYTES` replace
      `pin["members"]` and `pin["declaredBytes"]` (`rootfs.py:61,72`).
-     Members whose names contain a backslash, and set-id members, are allowed
-     only as regular files and are recorded, not compared with a pinned list.
+     Members whose names contain a backslash are allowed only as regular
+     files. Set-id members are allowed only as regular files or directories
+     (upstream ships set-gid directories such as `var/log/journal`), never as
+     links. Both are recorded, not compared with a pinned list.
      The other safety rules stay (no absolute paths, no `..`, no duplicates,
      no special files, no links escaping the root).
    - `docker import` as today.
 3. **Databases**, on the host: download `core.db`, `extra.db` and `alarm.db`
    with the unpinned fetch function under fixed size bounds. Parse each
    entry's `%FILENAME%`, `%NAME%`, `%VERSION%`, `%ARCH%`, `%CSIZE%`,
-   `%SHA256SUM%`, `%PGPSIG%` and `%BUILDDATE%` with a bounded parser. Check
-   the freshness floor.
+   `%SHA256SUM%`, `%PGPSIG%`, `%BUILDDATE%`, `%REPLACES%` and `%CONFLICTS%`
+   with a bounded parser. An entry outside the field rules is skipped and
+   counted, so it can never be planned; more than one in ten skipped
+   refuses. Check the freshness floor.
 4. **Plan**, in a new offline `planner` role:
    - Created from the imported rootfs image with `--network none`, like every
-     other role. The host-fetched databases are bind-mounted read-only as its
-     sync directory.
-   - It runs `pacman -Su --needed --print --print-format '%r %f'` with the
-     root package set, using a config that lists the three repositories with
-     `SigLevel = Required DatabaseOptional`. With `--print` pacman resolves
-     the full upgrade and its dependencies, and downloads and installs nothing.
-   - Its stdout is the plan: one repository and filename per line, under a
-     fixed line-count and byte bound, read as untrusted output.
+     other role, and no capabilities. The host-fetched databases and its
+     config are bind-mounted read-only at `/run/rs9-plan`.
+   - It copies the databases into its own disposable sync directory and runs
+     `pacman -Su --needed --noconfirm --print` with the root package set,
+     printing repository, name, version, architecture and filename per
+     package. Its config lists the three repositories with
+     `SigLevel = Never`: with `--print` pacman resolves the full upgrade and
+     its dependencies, and downloads, verifies and installs nothing.
+     Verification belongs to the host and the installer.
+   - Its config ignores kernel, firmware and boot packages (`IgnorePkg`:
+     `linux-aarch64*`, `linux-firmware*`, `mkinitcpio*`, `uboot-*`,
+     `raspberrypi-*`, `firmware-raspberrypi`). They are irrelevant to a
+     build and test userland, they are the largest files in the repositories
+     (up to 172 MiB, above the per-package download cap), and their install
+     hooks cannot run in a container.
+   - Its stdout is the plan, under fixed line-count and byte bounds, read as
+     untrusted output. Every line must name a database entry exactly (same
+     repository, filename, name, version and architecture).
 5. **Download**, on the host: for each plan line, look the filename up in the
    parsed database of the named repository (refuse if absent), build its URL
    from the fixed mirror, repository and filename, and download it with the
-   unpinned fetch function. Require the database's `%CSIZE%` and
-   `%SHA256SUM%`. Decode `%PGPSIG%` to a detached `.sig` file and verify it
+   existing digest-checking fetch, using the database's `%CSIZE%` and
+   `%SHA256SUM%` as the expected length and digest. A planned package above
+   the existing 64 MiB per-package cap refuses before any download. Decode `%PGPSIG%` to a detached `.sig` file and verify it
    with `gpgv`. Bound the package count and total bytes with
    `MAX_LIVE_PACKAGES = 512` and `MAX_LIVE_PACKAGE_BYTES = 1 GiB`. Those are
    provisional; the first live run reports actual values.
 6. **Install**, in the existing offline installer: stage the verified files
-   and signatures and run `pacman -U` on all of them in one transaction, as
-   today. Its `pacman.conf` still lists no repositories. The `inputs` stage
-   checks the count of staged files against the plan instead of
-   `PACKAGE_COUNT`.
+   and signatures and run `pacman -U --ask 4` on all of them in one
+   transaction. `--ask 4` answers "remove conflicting package?" with yes,
+   which a renamed or split package needs (`-Su --print` lists only
+   additions). Its `pacman.conf` still lists no repositories. The `inputs`
+   stage checks the count of staged files against the plan instead of
+   `PACKAGE_COUNT`. The result stage then checks that every package that
+   disappeared is named in the `%REPLACES%` or `%CONFLICTS%` of a planned
+   package (`removals.txt`, written by the host).
 7. **Hooks, ptpcaps, account, done**, then commit and remove the installer,
    as today.
 8. **Clean the image** before commit: remove the rootfs's own sync databases
@@ -137,9 +157,11 @@ generation. The project does not store or serve third-party binaries.
    the invariant.
 9. **Builder, repository and client roles**, unchanged.
 
-The planner and installer runs share a provisioning deadline that replaces
-today's 1800-second installer start timeout. Host downloads keep their
-per-file deadlines and gain an overall `LIVE_DOWNLOAD_SECONDS`.
+The planner run has its own deadline (`PLANNER_SECONDS`, 600) and the
+installer run its own (`INSTALLER_SECONDS`, 2700), replacing today's
+1800-second installer start timeout. Host downloads keep their per-file
+deadlines and gain an overall `LIVE_DOWNLOAD_SECONDS`; they do not count
+against the container deadlines.
 
 ### Installer changes
 
@@ -157,35 +179,44 @@ per-file deadlines and gain an overall `LIVE_DOWNLOAD_SECONDS`.
   points that can break when upstream changes. They stay as they are, so a
   change fails loudly, and are listed below as accepted break points.
 - New stage set: `inputs`, `keyring`, `pacman`, `result`, `hooks`,
-  `ptpcaps`, `account`, `done`. New failure codes: `plan`, `result`, and
-  `inputs` for a count mismatch.
+  `ptpcaps`, `account`, `done`. New failure code: `result`. The planner has
+  its own tokens (`sync`, `plan`, `done`) and failure codes (`identity`,
+  `inputs`, `sync`, `plan`).
 
 ### Lease and environment records
 
 - The lease becomes `rs9.archarm-sdk-lease.v2`.
   - `digests` becomes `resolution`: the rootfs bytes, SHA-256, signature
-    SHA-256 and signature time; each database's SHA-256 and newest build
-    date; the plan's SHA-256; and the SHA-256 of the canonical installed
-    inventory.
+    SHA-256, signature time and observed header counts; each database's
+    bytes, SHA-256, entry count and newest build date; the freshness floor;
+    and every planned package's repository, name, version, architecture,
+    filename, bytes, SHA-256 and build date. The installed inventory is not
+    extracted from the container; the installer proves every planned
+    package is installed at its planned version, and the base comes from
+    the recorded rootfs.
   - `pinsMatchQualifiedOrigin` is removed.
-  - Flags: `nativeHost`, `rootfsSignatureVerified`, `rootfsHeadersSafe`,
-    `databasesFresh`, `planBounded`, `packageSignaturesVerified`,
-    `packageDigestsMatchDatabase`, plus one per installer stage. The flags
-    that only make sense for pins (`installerInputsVisible`,
-    `packageDeltaExact`, `inputsReverified`) are removed.
+  - Flags (`live.FLAG_KEYS`): `nativeArmHost`, `nativeArmEngine`,
+    `rootfsSignatureVerified`, `rootfsHeadersSafe`, `databasesFresh`,
+    `baseImageImported`, `plannerHostConfigVerified`, `planBounded`,
+    `plannerRemoved`, `packageDigestsMatchDatabase`,
+    `packageSignaturesVerified`, `installerHostConfigVerified`, one per
+    installer stage, `sdkImageCommitted` and `installerRemoved`. The
+    pin-only flags `packageDeltaExact` and `inputsReverified` are gone.
   - Counts: `packagesPlanned`, `packageBytesPlanned`, `packagesDownloaded`,
     `packageSignaturesVerified`. `packagesPinned` and `packageBytesPinned`
     are removed.
 - `_validate_lease` stops comparing digests with `qualified_inputs`. It
   requires a well-formed `resolution`, every flag true, and the existing
   identity, state and assertion checks.
-- `ASSERTIONS` stops importing `MODULE_NATIVE_QUALIFIED` from `origin.py`;
-  `live.py` declares its own.
 - The producer environment record (`rs9.current-archarm-environment`)
-  replaces `qualified_inputs` with `resolved_inputs`. Only these modules and
-  their tests read either field.
-- The full plan, the installed inventory and every downloaded package's
-  name, version, architecture, size and SHA-256 go into the lane's receipt.
+  replaces `qualified_inputs` with `resolved_inputs`: the live policy (trust
+  root fingerprint and key digest, mirror, freshness floor,
+  `third_party_pins: false`) plus `resolution_sha256`, the digest of the
+  lease's `resolution`. Only these modules and their tests read either
+  field.
+- The full plan, with every downloaded package's name, version,
+  architecture, size and SHA-256, and the allowed removals go into the
+  lease records, which the lane's receipt binds by digest.
 
 ### Desktop cache handling
 
@@ -199,7 +230,9 @@ The aarch64 lane adopts the x86_64 rule instead (`hosted_deb.py:975-983`):
 run `update-desktop-database /usr/share/applications` during client
 configuration, before the strict baseline. Install and remove must then
 restore the cache's bytes. That is stronger than an exclusion and does not
-depend on a package version. The digest-keyed branch is deleted.
+depend on a package version. The digest-keyed exclusion stays in place for
+the historical pinned path; it never applies on the live path, because a
+live lease never reports qualified pins.
 
 ### Profile selection
 
@@ -215,9 +248,11 @@ version it does not know. Both known versions use the live profile:
 ### What happens to the pin files
 
 The pin files, successor modules and `origin.py` stay in the repository as
-the record of how earlier runs qualified. The current generation no longer
-loads them, except where `scripts.py` imports `PACKAGE_COUNT` and
-`ROOT_NAMES` today; those imports move to `live.py`.
+the record of how earlier runs qualified. The pinned acquisition path stays
+in `archarm_sdk` unchanged and remains loadable by name, but
+`_select_sdk_inputs` no longer selects it, so the current generation does
+not load the pins. The live installer script takes its root names from
+`live.py`; the pinned scripts render byte-identically to before.
 
 - `hosted_custody.builder_identity` stops listing the six package and rootfs
   pin files for the current generation and keeps the builder key. That
@@ -227,9 +262,8 @@ loads them, except where `scripts.py` imports `PACKAGE_COUNT` and
 - Tests that assert exact pins (`test_archarm_successor_pins.py`,
   `test_archarm_openssl_transition.py`,
   `test_archarm_successor_intent_cache.py`, the profile-selection and origin
-  tests in `test_archarm_sdk.py`) are either kept as tests of historical
-  modules off the gate path, or retired with them. The implementation decides
-  and says which in its pull request.
+  tests in `test_archarm_sdk.py`) are kept, as tests of the historical path.
+  `tests/test_archarm_live.py` covers the live path.
 - The historical generation `theme-forge-live1` is frozen by ADR 0020 and is
   not changed.
 
@@ -257,7 +291,10 @@ edit, not a pin refresh:
 - the versioned paths in the `hooks` stage, and the exact `getcap` string in
   the `ptpcaps` stage;
 - `DATABASE_FRESHNESS_FLOOR`, which must be raised by hand to tighten the
-  rollback guard.
+  rollback guard;
+- the `IgnorePkg` list, if upstream renames kernel, firmware or boot
+  packages;
+- a planned package above the 64 MiB per-package cap.
 
 ## What would make this wrong
 
@@ -268,8 +305,9 @@ edit, not a pin refresh:
 - **`pacman -Su --print` with read-only databases does not produce a
   complete, installable plan**, for example because it needs to write a
   lock or cache file, or because the `-U` transaction resolves differently
-  from the plan. Check: the first run's installed inventory equals the plan
-  plus the untouched base.
+  from the plan. Check: the installer's result stage passes on the first
+  run (every planned package installed at its planned version, and nothing
+  removed that a planned package does not replace or conflict with).
 - **A full upgrade of the old rootfs fails offline**, for example because a
   keyring or systemd migration needs something the restricted installer does
   not provide. The installer's failure codes would name the step.

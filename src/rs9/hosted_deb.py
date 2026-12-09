@@ -973,7 +973,8 @@ def client_cycle(
                 cfg_receipts = []
                 configure_commands = list(spec["configure"])
                 if (generation == CURRENT_GENERATION and family == "pacman"
-                        and platform == "linux/amd64" and system == "x86_64-linux"
+                        and (platform, system) in (("linux/amd64", "x86_64-linux"),
+                                                   ("linux/arm64", "aarch64-linux"))
                         and product == NATIVE_PRODUCT):
                     # Establish existing desktop-tool caches before the strict
                     # baseline, so install/remove must restore their bytes too.
