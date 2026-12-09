@@ -49,6 +49,7 @@ import os
 from pathlib import Path
 import posixpath
 import re
+import sys
 import time
 from types import MappingProxyType
 from typing import Any, Callable, Mapping, Sequence
@@ -84,7 +85,8 @@ from rs9._archarm_support.scripts import (GUEST_ACCOUNT, GUEST_HOME, INSTALL_FAI
                                           INSTALL_PREFIX, INSTALL_STAGES,
                                           LIVE_INSTALL_FAILURES, LIVE_INSTALL_STAGES, PACMAN_CONF,
                                           PREAMBLE_ARG0, SEVEN_CAPS_MASK, ZERO_CAPS,
-                                          installer_cmd, parse_tokens, preamble_argv,
+                                          installer_cmd, parse_live_tokens, parse_tokens,
+                                          preamble_argv,
                                           render_preamble, strip_attestation, valid_id)
 
 __all__ = ["acquire_sdk", "ArchArmSDK", "ArchArmBuilderRunner", "ArchArmRepositoryRunner",
@@ -828,12 +830,15 @@ class ArchArmSDK:
         verify_state(doc, state="created", label="INSTALLER_HOST_CONFIG")
         s.flags["installerHostConfigVerified"] = True
         code, out = docker(["start", "--attach", installer.id], timeout=_live.INSTALLER_SECONDS,
-                           limit=4096)
-        done, failure = parse_tokens(out, INSTALL_PREFIX, LIVE_INSTALL_STAGES,
-                                     LIVE_INSTALL_FAILURES, "INSTALL_OUTPUT")
+                           limit=16384)
+        done, failure, diagnostics = parse_live_tokens(out, INSTALL_PREFIX, LIVE_INSTALL_STAGES,
+                                                       LIVE_INSTALL_FAILURES, "INSTALL_OUTPUT")
         for stage in done:
             s.flags[LIVE_INSTALL_FLAGS[stage]] = True
         if failure is not None:
+            # The receipt keeps only the closed code; the job log gets the excerpt.
+            for line in diagnostics:
+                print("rs9 archarm installer:", line, file=sys.stderr)
             raise SdkRefusal("INSTALL_" + failure.upper())
         require(code == 0 and tuple(done) == LIVE_INSTALL_STAGES, "INSTALL_INCOMPLETE")
         doc = container_doc(docker, installer.id, "INSTALL_STATE")

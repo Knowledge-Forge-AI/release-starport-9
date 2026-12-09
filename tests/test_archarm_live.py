@@ -6,6 +6,7 @@ from ``test_archarm_sdk_harness``. No network, processes or real signatures.
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import json
 from pathlib import Path
@@ -269,6 +270,28 @@ class LiveLeaseTest(unittest.TestCase):
         h.engine.install_code = 1
         self.refusal(h, "INSTALL_RESULT")
 
+    def test_pacman_failure_diagnostics_reach_the_job_log_not_the_receipt(self):
+        h = LiveHarness(self)
+        h.engine.install_output = (install_tokens(LIVE_INSTALL_STAGES[:2])
+                                   + b"RSI diag (4/21) Creating system user accounts...\n"
+                                   b"RSI diag error: command failed to execute correctly\n"
+                                   b"RSI fail pacman_error\n")
+        h.engine.install_code = 1
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.refusal(h, "INSTALL_PACMAN_ERROR")
+        self.assertIn("rs9 archarm installer: (4/21) Creating system user accounts...",
+                      stderr.getvalue())
+        self.assertIn("rs9 archarm installer: error: command failed to execute correctly",
+                      stderr.getvalue())
+
+    def test_diagnostics_outside_the_failure_block_refuse_the_output(self):
+        h = LiveHarness(self)
+        h.engine.install_output = (b"RSI inputs\nRSI diag stray\nRSI keyring\n"
+                                   b"RSI fail pacman_error\n")
+        h.engine.install_code = 1
+        self.refusal(h, "INSTALL_OUTPUT")
+
     def test_real_seams_select_live_without_pins(self):
         seams = archarm_sdk._real_seams("live")
         self.assertTrue(seams.live)
@@ -367,6 +390,9 @@ class LiveParsingTest(unittest.TestCase):
         self.assertIn('comm -23 "$T/plan" "$T/after"', script)
         self.assertIn("rm -f /var/lib/pacman/sync/*.db", script)
         self.assertIn("mark result", script)
+        self.assertIn("{ pacman_diag; fail pacman_exit; }", script)
+        self.assertIn("then pacman_diag; fail pacman_error; fi", script)
+        self.assertNotIn("pacman_diag", render_install_script(count=139, uid=1000, gid=1000))
         with self.assertRaises(SdkRefusal):
             render_install_script(count=513, uid=1000, gid=1000, live=True)
         with self.assertRaises(SdkRefusal):
