@@ -130,7 +130,9 @@ class WorkflowStaticTests(unittest.TestCase):
             self.assertNotIn(forbidden, self.text)
 
     def test_triggers_and_branch_restriction(self):
-        self.assertIn("push:\n    branches: [main]", self.text)
+        # ADR 0020: the historical live1 candidate is manual-only; the
+        # current-generation workflow is the push gate.
+        self.assertNotIn("push:", self.text)
         self.assertNotIn("pull_request:", self.text)
         self.assertIn("workflow_dispatch:", self.text)
         self.assertNotIn("pull_request_target:", self.text)
@@ -259,6 +261,17 @@ class WorkflowStaticTests(unittest.TestCase):
                     receipt = {"gates": [{"name": n, "status": "pass"}
                                          for n in lane["required_gates"] if n != name]}
                     self.assertIn("missing-or-duplicate-gate:" + name, gate_blockers(lane, receipt))
+
+
+
+class PushGateTests(unittest.TestCase):
+    """ADR 0020: exactly one hosted qualification workflow runs on main pushes."""
+
+    def test_current_generation_workflow_is_the_push_gate(self):
+        current = (ROOT / ".github/workflows/rs9-current-distribution-tests.yml").read_text(encoding="utf-8")
+        self.assertIn("on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n", current)
+        self.assertIn("--generation theme-forge-current-202610", current)
+        self.assertNotIn("push:", WORKFLOW_PATH.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -1,7 +1,5 @@
 name: RS9 non-production hosted candidate
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
