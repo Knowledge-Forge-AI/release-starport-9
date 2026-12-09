@@ -294,6 +294,13 @@ edit, not a pin refresh:
   rollback guard;
 - the `IgnorePkg` list, if upstream renames kernel, firmware or boot
   packages;
+- `live.MASKED_HOOKS`, the upgrade hooks the installer disables for its
+  transaction because they need systemd as PID 1. The first native run
+  (2026-12-09) found one: openssh's
+  `10-openssh-mark-sshd-for-restart.hook`, which runs
+  `systemctl --runtime set-property sshd.service`. A new hook of this kind
+  makes the transaction print an error, and the installer's excerpt names
+  it;
 - a planned package above the 64 MiB per-package cap.
 
 ## What would make this wrong

@@ -217,6 +217,25 @@ if grep -Eq '^error:|command failed to execute correctly' "$T/pacman.out"; then 
 ''')
 
 
+def _masked_hooks():
+    from rs9._archarm_support.live import HOOK_NAME_RE, MASKED_HOOKS
+    require(all(HOOK_NAME_RE.fullmatch(name) for name in MASKED_HOOKS), "INSTALL_SCRIPT")
+    return MASKED_HOOKS
+
+
+_LIVE_MASK = r'''mkdir -p -m 0755 /etc/pacman.d/hooks || fail inputs
+for h in @MASKED@; do
+  test ! -e "/etc/pacman.d/hooks/$h" && test ! -L "/etc/pacman.d/hooks/$h" || fail inputs
+  ln -s /dev/null "/etc/pacman.d/hooks/$h" || fail inputs
+done
+'''
+_LIVE_UNMASK = r'''for h in @MASKED@; do
+  test "$(readlink "/etc/pacman.d/hooks/$h")" = /dev/null || fail pacman_error
+  rm -f -- "/etc/pacman.d/hooks/$h" || fail pacman_error
+done
+'''
+
+
 def render_install_script(*, count, uid, gid, openssl_transition=False, live=False):
     require(type(live) is bool, "INSTALL_SCRIPT")
     require(type(count) is int and 0 < count <= (LIVE_MAX_COUNT if live else 256),
@@ -253,6 +272,13 @@ def render_install_script(*, count, uid, gid, openssl_transition=False, live=Fal
         diag = (_LIVE_DIAG_FUNCTION.replace("@DIAGLINES@", str(LIVE_DIAG_LINES))
                 .replace("@DIAGWIDTH@", str(LIVE_DIAG_WIDTH)))
         text = text.replace("\nmark inputs\n", "\nmark inputs\n" + diag)
+        masked = " ".join(_masked_hooks())
+        require(text.count("\nrc=0\npacman --config") == 1 and text.count("\nmark pacman\n") == 1,
+                "INSTALL_SCRIPT")
+        text = text.replace("\nrc=0\npacman --config",
+                            "\n" + _LIVE_MASK.replace("@MASKED@", masked) + "rc=0\npacman --config")
+        text = text.replace("\nmark pacman\n",
+                            "\n" + _LIVE_UNMASK.replace("@MASKED@", masked) + "mark pacman\n")
     require(_PLACEHOLDER_RE.search(text) is None, "INSTALL_SCRIPT")
     return text
 

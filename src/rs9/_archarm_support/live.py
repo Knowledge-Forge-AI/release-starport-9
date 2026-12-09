@@ -47,6 +47,14 @@ IGNORED_PACKAGES = ("linux-aarch64", "linux-aarch64-*", "linux-firmware", "linux
                     "mkinitcpio", "mkinitcpio-*", "uboot-*", "raspberrypi-*",
                     "firmware-raspberrypi")
 
+# Upgrade hooks that cannot run in a container, disabled for the install
+# transaction only. Each name is a hook file under /usr/share/libalpm/hooks;
+# a same-named /etc/pacman.d/hooks entry linked to /dev/null disables it.
+# 10-openssh-mark-sshd-for-restart.hook runs `systemctl --runtime
+# set-property sshd.service`, which needs systemd as PID 1.
+MASKED_HOOKS = ("10-openssh-mark-sshd-for-restart.hook",)
+HOOK_NAME_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{0,127}\.hook")
+
 # The host download path keeps the existing per-package cap.
 MAX_LIVE_PACKAGE_FILE_BYTES = 64 * 1024 * 1024
 
