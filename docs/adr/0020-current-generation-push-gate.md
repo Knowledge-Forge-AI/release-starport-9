@@ -31,6 +31,27 @@ failing as that state moves. Repairing them would change the historical
 generation, which its own declaration forbids. A permanently red push
 workflow also hides real regressions and cannot serve as a merge gate.
 
+The current-generation workflow is not green either. It passed on main
+on 2026-11-27 (`6a67df7`) and failed on 2026-12-03 and 2026-12-06. Only
+`pacman-aarch64-linux` fails, with `ARCHARM_INPUT_TRANSPORT` in
+`pacman-container-environment`; `pages` then reports
+`custody-missing:pacman-aarch64-linux`. On 2026-12-09, 6 of the 141
+package URLs in `PACKAGE-PINS-successor-20261127.json` returned HTTP 404
+from `fl.us.mirror.archlinuxarm.org`:
+
+- `openssl-3-3.5.9-2`
+- `openssl-4.1.0-1`
+- `libstemmer-3.2.0-1`
+- `pango-1:1.58.2-1`
+- `webkit2gtk-4.1-2.54.3-1`
+- `woff2-1.0.2-7`
+
+Arch Linux ARM keeps no dated archive, so pinned package URLs decay as
+packages are superseded. The pins were refreshed on 2026-11-09, 11-20,
+11-26 and 11-27 for the same reason. This is one lane with one known
+cause, unlike the historical workflow's six lanes, and it is tracked as
+its own follow-up below.
+
 ## Decision
 
 1. `rs9-current-distribution-tests.yml` is the hosted qualification gate
@@ -53,6 +74,11 @@ workflow also hides real regressions and cannot serve as a merge gate.
   policy for that generation.
 - The advisory nix-proot experiments run only when the historical workflow
   is dispatched. ADR 0008's limitations are unchanged.
+- The gate stays red until `pacman-aarch64-linux` has reachable inputs.
+  Either the Arch ARM package pins are refreshed again, or the pinned
+  package bytes move to an owned, immutable store, so that upstream
+  supersession can no longer break them. The second needs its own
+  decision.
 - Independent diagnostic defects remain open and are tracked separately:
   - D-Bus decomposition stages that pass are labelled
     `proot-launch-failed` (`nix_proot_dbus_probe.py`).
@@ -68,8 +94,8 @@ This decision would be wrong if any of the following held:
   `WORKFLOW = "rs9-candidate-tests.yml"`);
 - the current-generation workflow does not exercise a lane that only the
   historical workflow covers and that the current releases still need;
-- the current workflow is itself red on `main` for reasons this ADR does
-  not record.
+- the current workflow is red on `main` for reasons other than the Arch
+  ARM pin decay recorded above.
 
 In any of those cases, restore the push trigger and repair the historical
 lanes instead.
