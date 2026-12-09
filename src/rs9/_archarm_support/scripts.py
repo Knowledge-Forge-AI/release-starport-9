@@ -199,6 +199,24 @@ def _live_roots():
     return LIVE_ROOT_NAMES
 
 
+# Live only: on a pacman failure, send the host a bounded, sanitized excerpt of
+# pacman's output (context around each error) before the failure token.
+LIVE_DIAG_LINES = 24
+LIVE_DIAG_WIDTH = 200
+_LIVE_DIAG_FUNCTION = r'''pacman_diag() {
+  { grep -E -B4 '^error:|^warning:|failed to execute|could not' "$T/pacman.out" || true; } \
+    | grep -v '^--$' | tail -n @DIAGLINES@ | LC_ALL=C tr -c 'A-Za-z0-9 ._:/+@=()\n-' '?' \
+    | cut -c1-@DIAGWIDTH@ | sed 's/^/RSI diag /' >&3 || true
+}
+'''
+_PINNED_PACMAN_CHECKS = ('''test "$rc" -eq 0 || fail pacman_exit
+if grep -Eq '^error:|command failed to execute correctly' "$T/pacman.out"; then fail pacman_error; fi
+''')
+_LIVE_PACMAN_CHECKS = ('''test "$rc" -eq 0 || { pacman_diag; fail pacman_exit; }
+if grep -Eq '^error:|command failed to execute correctly' "$T/pacman.out"; then pacman_diag; fail pacman_error; fi
+''')
+
+
 def render_install_script(*, count, uid, gid, openssl_transition=False, live=False):
     require(type(live) is bool, "INSTALL_SCRIPT")
     require(type(count) is int and 0 < count <= (LIVE_MAX_COUNT if live else 256),
@@ -228,6 +246,13 @@ def render_install_script(*, count, uid, gid, openssl_transition=False, live=Fal
                        ("@COUNT@", str(count)), ("@ENTRIES@", str(2 * count)),
                        ("@ROOTS@", " ".join(_live_roots() if live else ROOT_NAMES))):
         text = text.replace(key, value)
+    if live:
+        require(text.count(_PINNED_PACMAN_CHECKS) == 1 and text.count("\nmark inputs\n") == 1,
+                "INSTALL_SCRIPT")
+        text = text.replace(_PINNED_PACMAN_CHECKS, _LIVE_PACMAN_CHECKS)
+        diag = (_LIVE_DIAG_FUNCTION.replace("@DIAGLINES@", str(LIVE_DIAG_LINES))
+                .replace("@DIAGWIDTH@", str(LIVE_DIAG_WIDTH)))
+        text = text.replace("\nmark inputs\n", "\nmark inputs\n" + diag)
     require(_PLACEHOLDER_RE.search(text) is None, "INSTALL_SCRIPT")
     return text
 
@@ -312,6 +337,40 @@ def strip_attestation(exit_code, stderr):
 
 
 # ----------------------------------------------------------------------- tokens
+
+_DIAG_LINE_RE = re.compile(r"[A-Za-z0-9 ._:/+@=()?-]{0,%d}" % 200)
+
+
+def parse_live_tokens(output, prefix, stages, failures, label):
+    """``parse_tokens`` plus at most LIVE_DIAG_LINES ``diag`` lines.
+
+    Diagnostic lines are accepted only as one contiguous block directly before
+    the failure token, which must then be the last line.
+    """
+    try:
+        text = output.decode("ascii", "strict")
+    except UnicodeDecodeError:
+        raise SdkRefusal(label) from None
+    require(text == "" or text.endswith("\n"), label)
+    lines = text.splitlines()
+    marker = prefix + " diag"
+    is_diag = [line == marker or line.startswith(marker + " ") for line in lines]
+    diagnostics = []
+    if any(is_diag):
+        first = is_diag.index(True)
+        last = len(is_diag) - 1 - is_diag[::-1].index(True)
+        require(all(is_diag[first:last + 1]) and last == len(lines) - 2
+                and last - first + 1 <= LIVE_DIAG_LINES
+                and lines[-1].startswith(prefix + " fail "), label)
+        for line in lines[first:last + 1]:
+            body = line[len(marker) + 1:]
+            require(_DIAG_LINE_RE.fullmatch(body) is not None, label)
+            diagnostics.append(body)
+        lines = lines[:first] + lines[last + 1:]
+    done, failure = parse_tokens("".join(l + "\n" for l in lines).encode("ascii"), prefix,
+                                 stages, failures, label)
+    return done, failure, tuple(diagnostics)
+
 
 def parse_tokens(output, prefix, stages, failures, label):
     """Accept only fixed in-order stage tokens and at most one closed failure token."""
