@@ -78,7 +78,7 @@ its own follow-up below.
   Either the Arch ARM package pins are refreshed again, or the pinned
   package bytes move to an owned, immutable store, so that upstream
   supersession can no longer break them. The second needs its own
-  decision.
+  decision. (Resolved: see Update below.)
 - Independent diagnostic defects remain open and are tracked separately:
   - D-Bus decomposition stages that pass are labelled
     `proot-launch-failed` (`nix_proot_dbus_probe.py`).
@@ -99,3 +99,33 @@ This decision would be wrong if any of the following held:
 
 In any of those cases, restore the push trigger and repair the historical
 lanes instead.
+
+## Update (2026-12-09)
+
+The pin decay above is resolved by neither of the two options considered
+here:
+- The owned store was rejected
+  (`docs/specs/rs9-archarm-input-store-v1alpha1.md`), because RS9 does not
+  redistribute third-party binaries.
+- The aarch64 lane now resolves Arch Linux ARM inputs live, once per run.
+  It verifies every package against the pinned builder key and the
+  database digest
+  (`docs/specs/rs9-archarm-live-resolution-v1alpha1.md`, #119 and
+  #120–#124).
+
+The current-generation workflow then passed every job on `main`:
+- run 48374486753 (#122);
+- run 48396274758 (#124).
+
+That second run also published the first live resolution record: 219
+packages, 274 MiB.
+
+So the gate is green when this decision takes effect. One known
+intermittent failure remains. Twice, `deb-amd64` failed provisioning its
+container: `apt` exited 100 with identical output. That failure skips
+`pacman-aarch64-linux`, which runs only on attempt 1 of a push to `main`.
+#124 classifies the apt output, so the next occurrence names its cause.
+
+The third falsifier above now reads: the current workflow is red on `main`
+for reasons other than a cause recorded in this ADR or its update.
+
