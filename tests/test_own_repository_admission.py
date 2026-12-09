@@ -900,17 +900,23 @@ class QualifiedFixture(SourceFixtures):
     def test_current_builder_identity_covers_nested_sdk_pin_data(self):
         self.assertEqual(builder_identity(self.rs,generation=CURRENT_GENERATION),self.expected['builder_source_sha256'])
         pins=self.rs/'src/rs9/_archarm_support/pins'
+        # Live resolution: the builder key is the trust root and stays bound.
+        path=pins/'archlinuxarm-builder-public.gpg';original=path.read_bytes();path.write_bytes(original+b'\n')
+        try:
+            self.assertNotEqual(builder_identity(self.rs,generation=CURRENT_GENERATION),self.expected['builder_source_sha256'])
+        finally:
+            path.write_bytes(original)
+        # Package and rootfs pin files are historical records off the current path.
         for name in ('ROOTFS-PIN.json', 'PACKAGE-PINS.json', 'PACKAGE-PINS-successor-20261109.json',
                      'PACKAGE-PINS-successor-20261120.json', 'PACKAGE-PINS-successor-20261126.json',
-                     'PACKAGE-PINS-successor-20261127.json',
-                     'archlinuxarm-builder-public.gpg'):
+                     'PACKAGE-PINS-successor-20261127.json'):
             with self.subTest(pin=name):
                 path=pins/name;original=path.read_bytes();path.write_bytes(original+b'\n')
                 try:
-                    self.assertNotEqual(builder_identity(self.rs,generation=CURRENT_GENERATION),self.expected['builder_source_sha256'])
+                    self.assertEqual(builder_identity(self.rs,generation=CURRENT_GENERATION),self.expected['builder_source_sha256'])
                 finally:
                     path.write_bytes(original)
-        path=pins/'PACKAGE-PINS.json';path.write_bytes(path.read_bytes()+b'\n')
+        path=pins/'archlinuxarm-builder-public.gpg';path.write_bytes(path.read_bytes()+b'\n')
         calls=[];original=self.original_api
         def recording(root,argv):
             calls.append(argv);return original(root,argv)

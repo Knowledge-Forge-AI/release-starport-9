@@ -49,6 +49,25 @@ INSTALL_FAILURES = ("identity", "inputs", "keyring", "pacman_query", "chroot", "
                     "hooks_fonts", "ptpcaps", "account_uid_collision", "account_gid_collision",
                     "account_name_collision", "account_create", "account_verify")
 INSTALL_PREFIX = "RSI"
+# Live profile: a full upgrade changes the base by design, so the delta stage
+# becomes a result check against the host-verified plan.
+LIVE_INSTALL_STAGES = ("inputs", "keyring", "pacman", "result", "hooks", "ptpcaps", "account",
+                       "done")
+LIVE_INSTALL_FAILURES = (*INSTALL_FAILURES, "result")
+LIVE_MAX_COUNT = 512
+
+_LIVE_RESULT_VERIFY = r'''test -f "$I/plan.txt" || fail result
+LC_ALL=C sort "$I/plan.txt" > "$T/plan" || fail result
+test "$(wc -l < "$T/plan")" -eq @COUNT@ || fail result
+test -z "$(LC_ALL=C comm -23 "$T/plan" "$T/after")" || fail result
+test -f "$I/removals.txt" || fail result
+awk '{print $1}' "$T/before" | LC_ALL=C sort > "$T/before-names" || fail result
+awk '{print $1}' "$T/after" | LC_ALL=C sort > "$T/after-names" || fail result
+LC_ALL=C sort "$I/removals.txt" > "$T/removals" || fail result
+test -z "$(LC_ALL=C comm -23 "$T/before-names" "$T/after-names" | LC_ALL=C comm -23 - "$T/removals")" || fail result
+pacman --config "$C" -Qk @ROOTS@ || fail result
+rm -f /var/lib/pacman/sync/*.db /var/lib/pacman/sync/*.db.sig /var/lib/pacman/sync/*.files || fail result
+if test -d /var/cache/pacman/pkg; then find /var/cache/pacman/pkg -mindepth 1 -delete || fail result; fi'''
 
 _NO_UPGRADE_VERIFY = r'''test -z "$(LC_ALL=C comm -23 "$T/before" "$T/after")" || fail base_changed
 test "$(LC_ALL=C comm -13 "$T/before" "$T/after" | wc -l)" -eq @COUNT@ || fail delta'''
@@ -116,15 +135,15 @@ test "$(awk -F: '$1 == "fpr" { print $10; exit }' "$T/keys")" = "$FPR" || fail k
 mark keyring
 pacman --config "$C" -Q | LC_ALL=C sort > "$T/before" || fail pacman_query
 @PLAN@rc=0
-pacman --config "$C" -U --noconfirm --noprogressbar "$@" > "$T/pacman.out" 2>&1 || rc=$?
+pacman --config "$C" -U --noconfirm --noprogressbar@ASK@ "$@" > "$T/pacman.out" 2>&1 || rc=$?
 if grep -q 'could not change the root directory' "$T/pacman.out"; then fail chroot; fi
 test "$rc" -eq 0 || fail pacman_exit
 if grep -Eq '^error:|command failed to execute correctly' "$T/pacman.out"; then fail pacman_error; fi
 mark pacman
 pacman --config "$C" -Q | LC_ALL=C sort > "$T/after" || fail pacman_query
 @VERIFY@
-pacman --config "$C" -Q @ROOTS@ || fail delta
-mark delta
+pacman --config "$C" -Q @ROOTS@ || fail @CHECK@
+mark @CHECK@
 test -s /usr/share/glib-2.0/schemas/gschemas.compiled || fail hooks_schemas
 if compgen -G '/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.so' >/dev/null; then
   test -s /usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache || fail hooks_pixbuf
@@ -175,29 +194,47 @@ def valid_id(value):
     return type(value) is int and 1 <= value <= MAX_ID
 
 
-def render_install_script(*, count, uid, gid, openssl_transition=False):
-    require(type(count) is int and 0 < count <= 256, "INSTALL_SCRIPT")
+def _live_roots():
+    from rs9._archarm_support.live import ROOT_NAMES as LIVE_ROOT_NAMES
+    return LIVE_ROOT_NAMES
+
+
+def render_install_script(*, count, uid, gid, openssl_transition=False, live=False):
+    require(type(live) is bool, "INSTALL_SCRIPT")
+    require(type(count) is int and 0 < count <= (LIVE_MAX_COUNT if live else 256),
+            "INSTALL_SCRIPT")
     require(valid_id(uid) and valid_id(gid), "RUNNER_IDENTITY")
     require(type(openssl_transition) is bool
             and (not openssl_transition or count == TRANSITION_PACKAGE_COUNT), "INSTALL_SCRIPT")
+    require(not (live and openssl_transition), "INSTALL_SCRIPT")
+    if live:
+        verify = _LIVE_RESULT_VERIFY
+        cleanup = ' "$T/plan" "$T/before-names" "$T/after-names" "$T/removals"'
+    elif openssl_transition:
+        verify, cleanup = "check_inventory", _OPENSSL_INVENTORY_CLEANUP
+    else:
+        verify, cleanup = _NO_UPGRADE_VERIFY, ""
     text = _INSTALL_TEMPLATE
     for key, value in (("@FUNCTIONS@", _OPENSSL_INVENTORY_FUNCTIONS if openssl_transition else ""),
                        ("@PLAN@", _OPENSSL_INVENTORY_PLAN if openssl_transition else ""),
-                       ("@VERIFY@", "check_inventory" if openssl_transition else _NO_UPGRADE_VERIFY),
-                       ("@CLEANUP@", _OPENSSL_INVENTORY_CLEANUP if openssl_transition else ""),
+                       ("@VERIFY@", verify), ("@CHECK@", "result" if live else "delta"),
+                       # Live only: answer pacman's "remove conflicting package?"
+                       # with yes; the result stage bounds what may disappear.
+                       ("@ASK@", " --ask 4" if live else ""),
+                       ("@CLEANUP@", cleanup),
                        ("@INPUTS@", INPUTS_TARGET), ("@KEYRING@", GUEST_KEYRING),
                        ("@FPR@", FINGERPRINT), ("@UID@", str(uid)), ("@GID@", str(gid)),
                        ("@ACCOUNT@", GUEST_ACCOUNT), ("@HOME@", GUEST_HOME),
                        ("@COUNT@", str(count)), ("@ENTRIES@", str(2 * count)),
-                       ("@ROOTS@", " ".join(ROOT_NAMES))):
+                       ("@ROOTS@", " ".join(_live_roots() if live else ROOT_NAMES))):
         text = text.replace(key, value)
     require(_PLACEHOLDER_RE.search(text) is None, "INSTALL_SCRIPT")
     return text
 
 
-def installer_cmd(*, count, uid, gid, openssl_transition=False):
+def installer_cmd(*, count, uid, gid, openssl_transition=False, live=False):
     return ("/usr/bin/bash", "-c", render_install_script(
-        count=count, uid=uid, gid=gid, openssl_transition=openssl_transition))
+        count=count, uid=uid, gid=gid, openssl_transition=openssl_transition, live=live))
 
 
 # ----------------------------------------------------------------------- preamble

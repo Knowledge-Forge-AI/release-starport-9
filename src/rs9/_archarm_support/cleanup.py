@@ -122,6 +122,15 @@ class Layout:
         self.key_dir = self.inputs / "key"
         self.cert_copy = self.key_dir / CERT_NAME
         self.pacman_conf = self.inputs / "pacman.conf"
+        # Live profile only: planner inputs and the host-verified plan.
+        self.plan_dir = self.work / "plan"
+        self.sync_dir = self.plan_dir / "sync"
+        self.planner_conf = self.plan_dir / "pacman.conf"
+        self.plan_file = self.inputs / "plan.txt"
+        self.removals_file = self.inputs / "removals.txt"
+
+    def database(self, repository):
+        return self.sync_dir / f"{repository}.db"
 
     def package(self, index):
         return self.pkg_dir / f"{index:03d}.pkg.tar.xz"
@@ -155,7 +164,7 @@ def remove_workspace(layout):
                 files.append(directory / name)
         return names
 
-    top = scan(layout.work, (), ("public-home", "rootfs", "inputs"))
+    top = scan(layout.work, (), ("public-home", "rootfs", "inputs", "plan"))
     if "public-home" in top:
         scan(layout.home, ("common.conf",), ())
         directories.append(layout.home)
@@ -163,7 +172,7 @@ def remove_workspace(layout):
         scan(layout.rootfs_dir, ("rootfs.tar.gz", "rootfs.tar.gz.sig"), ())
         directories.append(layout.rootfs_dir)
     if "inputs" in top:
-        sub = scan(layout.inputs, ("pacman.conf",), ("pkg", "key"))
+        sub = scan(layout.inputs, ("pacman.conf", "plan.txt", "removals.txt"), ("pkg", "key"))
         if "pkg" in sub:
             scan(layout.pkg_dir, tuple(layout.package_names()), ())
             directories.append(layout.pkg_dir)
@@ -171,6 +180,12 @@ def remove_workspace(layout):
             scan(layout.key_dir, (CERT_NAME,), ())
             directories.append(layout.key_dir)
         directories.append(layout.inputs)
+    if "plan" in top:
+        sub = scan(layout.plan_dir, ("pacman.conf",), ("sync",))
+        if "sync" in sub:
+            scan(layout.sync_dir, ("core.db", "extra.db", "alarm.db"), ())
+            directories.append(layout.sync_dir)
+        directories.append(layout.plan_dir)
     for path in files:
         path.unlink()
     for path in directories:

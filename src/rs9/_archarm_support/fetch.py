@@ -6,6 +6,7 @@ the pinned SHA-256. Upstream disappearance is a hard stop (no mirror change).
 """
 from __future__ import annotations
 
+import hashlib
 import http.client
 from pathlib import Path
 import ssl
@@ -79,3 +80,48 @@ class AnonymousFetcher:
             raise SdkRefusal("INPUT_TRANSPORT") from None
         require(total == size, "INPUT_SIZE")
         check_file(Path(destination), size, sha256)
+
+    def fetch_live(self, url, destination, limit, deadline):
+        """Unpinned download for the live profile; returns (bytes, sha256).
+
+        Same transport rules as ``fetch`` (anonymous, no proxy, no redirect,
+        fixed URL class, exact Content-Length, deadlines). The size comes from
+        Content-Length under ``limit``; nothing is compared with a pinned digest.
+        Integrity comes from the caller's signature or database check.
+        """
+        from rs9._archarm_support import live
+        require(isinstance(url, str) and url in _live_urls(live), "INPUT_URL")
+        require(type(limit) is int and 0 < limit <= MAX_ROOTFS_BYTES, "INPUT_SIZE")
+        seconds = ROOTFS_SECONDS if url == live.ROOTFS_URL else PER_PACKAGE_SECONDS
+        file_deadline = min(deadline, self._clock() + seconds)
+        require(self._clock() <= file_deadline, "INPUT_TIMEOUT")
+        total, hasher = 0, hashlib.sha256()
+        try:
+            with self._opener_factory().open(url, timeout=CONNECT_TIMEOUT_SECONDS) as response, \
+                    Path(destination).open("xb") as output:
+                require(response.status == 200 and response.geturl() == url, "INPUT_TRANSPORT")
+                length = response.headers.get("Content-Length")
+                require(isinstance(length, str) and length.isdigit() and len(length) <= 12,
+                        "INPUT_SIZE")
+                size = int(length)
+                require(0 < size <= limit, "INPUT_SIZE")
+                while True:
+                    require(self._clock() <= file_deadline, "INPUT_TIMEOUT")
+                    chunk = response.read(min(1024 * 1024, size - total + 1))
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    require(total <= size, "INPUT_SIZE")
+                    hasher.update(chunk)
+                    output.write(chunk)
+        except SdkRefusal:
+            raise
+        except (OSError, ValueError, http.client.HTTPException):
+            raise SdkRefusal("INPUT_TRANSPORT") from None
+        require(total == size, "INPUT_SIZE")
+        return size, hasher.hexdigest()
+
+
+def _live_urls(live):
+    return frozenset({live.ROOTFS_URL, live.ROOTFS_URL + ".sig",
+                      *(live.database_url(r) for r in live.REPOSITORIES)})

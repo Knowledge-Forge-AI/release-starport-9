@@ -1,5 +1,11 @@
 # Qualified ArchARM pins (byte-exact copies required)
 
+> Since 2026-12-09 the current generation resolves Arch Linux ARM inputs live
+> (`docs/specs/rs9-archarm-live-resolution-v1alpha1.md`, `../live.py`). Only
+> `archlinuxarm-builder-public.gpg` is still on the current path, as the
+> trust root. The package and rootfs pins below are historical records of
+> how earlier runs qualified; nothing selects them any more.
+
 `rs9._archarm_support.pins.load_qualified_pins()` reads exactly these three
 files from this directory and refuses (`ARCHARM_PIN_FILE`) on absence or any
 byte difference. They are not regenerated, refreshed or re-pinned.

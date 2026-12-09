@@ -106,15 +106,30 @@ class FakeLease:
     def records(self):
         if self.h.records_unreadable:
             raise ContractError("ARCHARM_LEASE_STATE", "unreadable")
-        return {"schema": "rs9.archarm-sdk-lease.v1", "generation": CURRENT_GENERATION, "platform": self.platform,
+        from rs9._archarm_support import live
+        LIVE_FLAG_KEYS, LIVE_LEASE_SCHEMA = live.FLAG_KEYS, live.LEASE_SCHEMA
+        flags = {key: True for key in LIVE_FLAG_KEYS}
+        if not self.h.resolution_complete:
+            flags["packageSignaturesVerified"] = False
+        newest = live.DATABASE_FRESHNESS_FLOOR + 86400 + self.h.database_age_shift
+        return {"schema": LIVE_LEASE_SCHEMA, "generation": CURRENT_GENERATION, "platform": self.platform,
+                "profile": live.PROFILE,
                 "state": self.state, "runId": str(RUN_ID), "runAttempt": 1, "sourceSha": "a" * 40,
                 "identity": {"uid": self.uid, "gid": self.gid, "guestAccount": "rs9builder", "guestHome": "/tmp/home"},
-                "flags": {"nativeArmHost": True, "sdkImageCommitted": True, "installerRemoved": True},
-                "digests": {"rootfsSha256": self.h.selected_inputs["rootfs_sha256"],
-                            "rootfsPinSha256": self.h.selected_inputs["rootfs_pin_sha256"],
-                            "packagePinsSha256": (self.h.reported_pin_digest
-                                or self.h.selected_inputs["package_pins_sha256"])},
-                "pinsMatchQualifiedOrigin": self.h.pins_qualified, "hostReceiptCount": self.host_receipts,
+                "flags": flags,
+                "resolution": {
+                    "rootfs": {"bytes": 829367415, "sha256": "4" * 64, "signatureSha256": "5" * 64},
+                    "databases": {repo: {"bytes": 1, "sha256": "d" * 64, "entries": 1, "newestBuildDate": newest}
+                                  for repo in live.REPOSITORIES},
+                    "freshnessFloor": live.DATABASE_FRESHNESS_FLOOR,
+                    "packages": [{"repository": "extra", "name": "python", "version": "3.14.10-1",
+                                  "architecture": "aarch64", "filename": "python-3.14.10-1-aarch64.pkg.tar.xz",
+                                  "bytes": 1, "sha256": "e" * 64, "buildDate": newest}],
+                    "allowedRemovals": []},
+                "counts": {"packagesPlanned": 1, "packageBytesPlanned": 1, "packagesDownloaded": 1,
+                           "packageSignaturesVerified": 1},
+                "imageId": "sha256:" + "c" * 64, "refusal": None,
+                "hostReceiptCount": self.host_receipts,
                 "cleanupComplete": self.cleanup_complete,
                 "assertions": {"signingSecretsUsed": False, "publicationAuthority": False,
                                "productionKeysAuthorized": False, "productQualification": False}}
@@ -238,8 +253,7 @@ class Harness:
         self.builder_argv, self.repo_argv, self.build_calls, self.npm_calls = [], [], [], []
         self.spec_calls, self.client_kwargs, self.tamper_kwargs = [], None, None
         self.sdk_calls = []
-        self.selected_inputs = dict(arm.QUALIFIED_INPUTS)
-        self.reported_pin_digest = None
+        self.database_age_shift = 0
         self.executed = True
         self.repo_exit = 0
         self.makepkg_argv = POLICY_MAKEPKG
@@ -247,7 +261,7 @@ class Harness:
         self.any_error = None
         self.files_factory = None
         self.witness_factory = default_witness
-        self.pins_qualified = True
+        self.resolution_complete = True
         self.records_unreadable = False
         self.sdk_enter_error = None
         self.sdk_exit_error = None
@@ -271,11 +285,7 @@ class Harness:
         self.sdk_calls.append({"workspace": Path(workspace), "existed": Path(workspace).exists(),
                                "context": dict(context), "uid": uid, "gid": gid, "host": host,
                                "input_profile": input_profile})
-        if input_profile == "successor-20261127":
-            from rs9._archarm_support.successor_20261127 import INPUTS
-            self.selected_inputs = dict(INPUTS)
-        else:
-            self.test.assertEqual(input_profile, "historical")
+        self.test.assertEqual(input_profile, "live")
         self.lease = FakeLease(self, uid, gid)
         return self.lease
 
@@ -406,15 +416,19 @@ class CurrentArchArmProducerTests(unittest.TestCase):
     def required(self, result):
         return {name: gate(result, name)["status"] for name in arm.REQUIRED_GATES}
 
-    def test_nebular080_selects_exact_successor_and_records_its_input_identity(self):
-        from rs9._archarm_support.successor_20261127 import INPUTS, PROFILE
-        h = Harness(self).start()
-        next(intent for _, intent, _ in h.captures if intent["project"]["id"] == NEBULAR)["version"] = "0.8.0"
-        result = arm.execute(h.context)
-        self.assertEqual(set(self.required(result).values()), {"pass"}, self.required(result))
-        self.assertEqual(h.sdk_calls[0]["input_profile"], PROFILE)
-        self.assertEqual(result["details"]["environment"]["qualified_inputs"], dict(INPUTS))
-        self.assertFalse(result["details"]["environment"]["qualified_inputs"]["refresh_allowed"])
+    def test_known_nebular_versions_select_live_resolution_and_bind_its_record(self):
+        for version in ("0.8.0", "0.7.1"):
+            with self.subTest(version=version):
+                h = Harness(self).start()
+                next(intent for _, intent, _ in h.captures if intent["project"]["id"] == NEBULAR)["version"] = version
+                result = arm.execute(h.context)
+                self.assertEqual(set(self.required(result).values()), {"pass"}, self.required(result))
+                self.assertEqual(h.sdk_calls[0]["input_profile"], "live")
+                resolved = result["details"]["environment"]["resolved_inputs"]
+                self.assertEqual({k: v for k, v in resolved.items() if k != "resolution_sha256"},
+                                 {k: v for k, v in arm.LIVE_INPUTS.items() if k != "resolution_sha256"})
+                self.assertFalse(resolved["third_party_pins"])
+                self.assertRegex(resolved["resolution_sha256"], "^[0-9a-f]{64}$")
 
     def test_unknown_or_missing_nebular_version_refuses_before_any_sdk_acquisition(self):
         for version in (None, "0.9.0", "0.8", "0.8.1"):
@@ -428,12 +442,12 @@ class CurrentArchArmProducerTests(unittest.TestCase):
                 self.assertEqual(h.sdk_calls, [])
                 self.assertEqual(h.events, [])
 
-    def test_successor_cannot_accept_historical_or_unknown_package_digest(self):
-        for digest in (arm.QUALIFIED_INPUTS["package_pins_sha256"], "f" * 64):
-            with self.subTest(digest=digest):
+    def test_stale_database_resolution_fails_environment_before_builds(self):
+        for shift in (-2 * 86400, -10 ** 7):
+            with self.subTest(shift=shift):
                 h = Harness(self).start()
                 next(intent for _, intent, _ in h.captures if intent["project"]["id"] == NEBULAR)["version"] = "0.8.0"
-                h.reported_pin_digest = digest
+                h.database_age_shift = shift
                 result = arm.execute(h.context)
                 self.assertEqual(gate(result, arm.ENV_GATE)["status"], "fail")
                 self.assertEqual(h.build_calls, [])
@@ -457,7 +471,7 @@ class CurrentArchArmProducerTests(unittest.TestCase):
         # Closed SDK context: fresh workspace, run/source identity, fixture homes private.
         self.assertEqual(len(h.sdk_calls), 1)
         call = h.sdk_calls[0]
-        self.assertEqual(call["input_profile"], "historical")
+        self.assertEqual(call["input_profile"], "live")
         self.assertFalse(call["existed"])
         self.assertEqual(call["workspace"], h.scratch / "archarm-sdk")
         self.assertEqual(call["context"], {"runId": str(RUN_ID), "runAttempt": 1, "sourceSha": "a" * 40,
@@ -681,9 +695,9 @@ class CurrentArchArmProducerTests(unittest.TestCase):
                 arm.execute(h.context)
         self.assertEqual(h.events, [])
 
-    def test_sdk_not_from_qualified_origin_fails_environment_before_builds(self):
+    def test_incomplete_live_resolution_fails_environment_before_builds(self):
         h = Harness(self).start()
-        h.pins_qualified = False
+        h.resolution_complete = False
         result = arm.execute(h.context)
         status = self.required(result)
         self.assertEqual(status[arm.ENV_GATE], "fail")
