@@ -1,7 +1,9 @@
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import shutil
 import tarfile
 import tempfile
 import unittest
@@ -17,6 +19,14 @@ SPEC.loader.exec_module(pages)
 
 class Rs9RetentionTests(unittest.TestCase):
     def setUp(self):
+        # The assembler refuses any GitHub Actions run outside push-to-main
+        # (WORKFLOW_REPOSITORY). These tests exercise retention, not that
+        # guard, so they must not depend on which ref the suite runs on.
+        environment = patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop("GITHUB_REPOSITORY", None)
+        os.environ.pop("GITHUB_REF", None)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
@@ -91,6 +101,25 @@ class Rs9RetentionTests(unittest.TestCase):
                              {*self.files, *pages.WEBSITE_FILES, "site-preservation.json"})
             for name, body in self.files.items():
                 self.assertEqual(archive.extractfile("./" + name).read(), body)
+
+    def test_actions_runs_are_admitted_only_from_this_repository_on_main(self):
+        os.environ["GITHUB_REPOSITORY"] = "Knowledge-Forge-AI/release-starport-9"
+        os.environ["GITHUB_REF"] = "refs/heads/main"
+        self.run_assembler(self.fetch)
+        for repository, ref in (("Knowledge-Forge-AI/release-starport-9", "refs/heads/feature"),
+                                ("Knowledge-Forge-AI/theme-forge-packages", "refs/heads/main"),
+                                ("Knowledge-Forge-AI/release-starport-9", None)):
+            with self.subTest(repository=repository, ref=ref):
+                os.environ["GITHUB_REPOSITORY"] = repository
+                if ref is None:
+                    os.environ.pop("GITHUB_REF", None)
+                else:
+                    os.environ["GITHUB_REF"] = ref
+                self.archive.unlink(missing_ok=True)
+                if self.outputs.exists():
+                    shutil.rmtree(self.outputs)
+                with self.assertRaisesRegex(pages.Refused, "WORKFLOW_REPOSITORY"):
+                    self.run_assembler(self.fetch)
 
     def test_missing_inventory_cannot_produce_a_website_only_archive(self):
         self.inventory.unlink()
