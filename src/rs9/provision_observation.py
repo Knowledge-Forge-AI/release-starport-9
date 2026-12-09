@@ -22,6 +22,10 @@ CATEGORIES = ("metadata", "mirror", "dns", "network", "tls", "repo-gpg", "no-mat
 PACMAN_CATEGORIES = (
     "dependency", "file-conflict", "package-corrupt", "database-lock", "transaction", "loader", "command-missing"
 )
+APT_CATEGORIES = (
+    "unmet-dependencies", "release-validity", "hash-mismatch", "fetch-404", "dpkg-error",
+    "dpkg-interrupted", "apt-lock",
+)
 _PACKAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._-]{0,63}(?::[a-z0-9-]{1,16})?\Z")
 _PATTERNS = {
     "metadata": re.compile(r"failed to download metadata|cannot download repomd\.xml|"
@@ -52,6 +56,21 @@ _PACMAN_PATTERNS = {
     "loader": re.compile(r"error while loading shared libraries|symbol lookup error", re.I),
     "command-missing": re.compile(r"^(?:[^:\r\n]{1,128}:\s*){1,3}(?:command\s+)?not found\s*$", re.I),
 }
+_APT_PATTERNS = {
+    "unmet-dependencies": re.compile(r"unmet dependencies|held broken packages|"
+                                     r"but it is not (?:going to be )?installable|"
+                                     r"but .{0,128} is to be installed", re.I),
+    "release-validity": re.compile(r"is not valid yet|release file .{0,512} is expired|"
+                                   r"does not have a release file|is no longer signed|"
+                                   r"changed its '[a-z]{1,32}' value", re.I),
+    "hash-mismatch": re.compile(r"hash sum mismatch|file has unexpected size|mirror sync in progress", re.I),
+    "fetch-404": re.compile(r"failed to fetch .{0,1024}\b404\b|\b404\s+not found", re.I),
+    "dpkg-error": re.compile(r"sub-process /usr/bin/dpkg returned an error code|dpkg: error processing|"
+                             r"(?:pre|post)-(?:installation|removal) script subprocess returned error", re.I),
+    "dpkg-interrupted": re.compile(r"dpkg was interrupted", re.I),
+    "apt-lock": re.compile(r"could not get lock|unable to acquire the dpkg frontend lock|"
+                           r"unable to lock (?:directory|the administration directory)", re.I),
+}
 _MISSING = (
     re.compile(r"^(?:error:\s*)?no match for argument:\s*(\S+)\s*$", re.I),
     re.compile(r"^(?:e:\s*)?unable to locate package\s+(\S+)\s*$", re.I),
@@ -78,7 +97,8 @@ def _source_packages(packages: Sequence[str]) -> tuple[set[str], bool]:
 
 
 def classify_provision_failure(stdout: bytes, stderr: bytes, packages: Sequence[str], *,
-                               pacman_failure_diagnostic: bool = False) -> str:
+                               pacman_failure_diagnostic: bool = False,
+                               apt_failure_diagnostic: bool = False) -> str:
     """Return one existing safe_details reason_token, never raw output fragments.
 
     Categories mean only that a tool-output template was observed. They do not
@@ -86,7 +106,10 @@ def classify_provision_failure(stdout: bytes, stderr: bytes, packages: Sequence[
     """
     if type(pacman_failure_diagnostic) is not bool:
         raise ContractError("INVALID_ARGUMENT", "Pacman failure diagnostic option must be boolean")
+    if type(apt_failure_diagnostic) is not bool:
+        raise ContractError("INVALID_ARGUMENT", "APT failure diagnostic option must be boolean")
     categories, pacman_categories, missing, flags = set(), set(), set(), set()
+    apt_categories = set()
     allowed, source_omitted = _source_packages(packages)
     scanned = 0
     for stream in (stderr, stdout):
@@ -116,14 +139,20 @@ def classify_provision_failure(stdout: bytes, stderr: bytes, packages: Sequence[
             categories.update(name for name, pattern in _PATTERNS.items() if pattern.search(line))
             if pacman_failure_diagnostic:
                 pacman_categories.update(name for name, pattern in _PACMAN_PATTERNS.items() if pattern.search(line))
+            if apt_failure_diagnostic:
+                apt_categories.update(name for name, pattern in _APT_PATTERNS.items() if pattern.search(line))
             for pattern in _MISSING:
                 match = pattern.fullmatch(line)
                 if match:
                     missing.update(name for name in match.group(1).split() if name in allowed)
                     break
-    parts = [name for name in CATEGORIES if name in categories] or ["unknown"]
+    parts = [name for name in CATEGORIES if name in categories]
+    observed_apt = [name for name in APT_CATEGORIES if name in apt_categories]
+    if not parts and not observed_apt:
+        parts = ["unknown"]
     if pacman_failure_diagnostic:
         parts.extend(name for name in PACMAN_CATEGORIES if name in pacman_categories)
+    parts.extend(observed_apt)
     parts.extend(sorted(flags))
     omitted = source_omitted and "no-match" in categories
     emitted = 0
