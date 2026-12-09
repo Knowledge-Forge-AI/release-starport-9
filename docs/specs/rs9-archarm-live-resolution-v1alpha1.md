@@ -216,7 +216,14 @@ against the container deadlines.
   field.
 - The full plan, with every downloaded package's name, version,
   architecture, size and SHA-256, and the allowed removals go into the
-  lease records, which the lane's receipt binds by digest.
+  lease records, which the lane's receipt binds by digest. The producer
+  also publishes them as `objects/lane-work/archarm-live-resolution.json`
+  (schema `rs9.archarm-live-resolution.v1alpha1`). It holds the lease's
+  `profile`, `counts` and `resolution`, together with `resolution_sha256`
+  and `sdk_records_sha256`. A reader checks
+  `digest(canonical(resolution))` against the receipt's
+  `resolved_inputs.resolution_sha256`. The file is written only once the
+  lease has been validated, so a refused acquisition publishes none.
 
 ### Desktop cache handling
 

@@ -111,6 +111,8 @@ FIXTURE_USER_ID = "RS9 NON-PRODUCTION CANDIDATE FIXTURE <nonproduction@invalid>"
 WRONG_USER_ID = "RS9 NON-PRODUCTION WRONG-KEY FIXTURE <nonproduction@invalid>"
 REUSE_DIRECTORY = "canonical-any"  # = current_pacman_any.REPLICA_DIRECTORY parent
 WITNESS_FILE = "canonical-any-witness.json"
+RESOLUTION_FILE = "archarm-live-resolution.json"
+RESOLUTION_SCHEMA = "rs9.archarm-live-resolution.v1alpha1"
 WITNESS_ROLE = "reuse-witness"
 CONSTRUCTION_AUTHORITY = FAMILY + "/" + CANONICAL_ANY_SYSTEM
 PRIVATE_FIXTURE_HOMES = ("fixture", "fixture-wrong")
@@ -800,6 +802,7 @@ class _ArmProducer:
             except (TypeError, ValueError, ContractError):
                 self.environment["resolved_inputs"]["resolution_sha256"] = None
         self.environment.update(platform=self.lease.platform, image=self.lease.image, sdk_records_sha256=records_sha256)
+        self._write_resolution_record(records, records_sha256)
         if executed and all(receipt.executed for receipt in self.host.receipts[mark:]):
             self._set(ENV_GATE, "pass")
         else:
@@ -984,6 +987,23 @@ class _ArmProducer:
             if attempt + 1 < QUIESCENCE_POLLS:
                 time.sleep(QUIESCENCE_INTERVAL_SECONDS)
         return {"status": "fail", "reason": "lingering-agent-socket"}
+
+    def _write_resolution_record(self, records, records_sha256) -> None:
+        """Publish what live resolution chose, next to the digests the receipt binds.
+
+        Readers check ``digest(canonical(record["resolution"]))`` against the
+        receipt's ``resolved_inputs.resolution_sha256``.
+        """
+        resolution_sha256 = self.environment["resolved_inputs"].get("resolution_sha256")
+        if records.get("resolution") is None or resolution_sha256 is None:
+            return
+        path = self.scratch / RESOLUTION_FILE
+        path.write_bytes(canonical({
+            "schema": RESOLUTION_SCHEMA, "profile": records.get("profile"),
+            "resolution_sha256": resolution_sha256, "sdk_records_sha256": records_sha256,
+            "counts": records.get("counts"), "resolution": records["resolution"]}))
+        os.chmod(path, 0o644)
+        self.artifacts.append(path)
 
     def _qualify(self, stack: ExitStack) -> None:
         from rs9 import hosted_smoke
