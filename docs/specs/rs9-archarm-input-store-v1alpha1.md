@@ -1,9 +1,17 @@
 # Arch Linux ARM input store v1alpha1
 
-Status: proposed (2026-12-09). Reviewed once (findings folded in below).
-Nothing here is implemented. Follows up on the pin decay recorded in ADR 0020,
-which is on branch `claude/gate-on-current-distribution` and should merge
-first.
+Status: rejected (2026-12-09). Not implemented. Kept as a record of the
+decision.
+
+Rejected because RS9 publishes the project's own packages; it does not
+distribute third-party binaries. A store, public or private, would make the
+project hold and serve Arch Linux ARM binaries (including GPL ones) only to
+keep one test lane's inputs byte-exact. The other lanes (x86_64 pacman, apt,
+dnf) already provision from live repositories once per run and record what
+they installed. The aarch64 lane moves to that model instead; see
+`rs9-archarm-live-resolution-v1alpha1.md`.
+
+The rest of this document is the proposal as it stood when it was rejected.
 
 ## Problem
 
