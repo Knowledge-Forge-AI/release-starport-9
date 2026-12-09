@@ -429,6 +429,17 @@ class CurrentArchArmProducerTests(unittest.TestCase):
                                  {k: v for k, v in arm.LIVE_INPUTS.items() if k != "resolution_sha256"})
                 self.assertFalse(resolved["third_party_pins"])
                 self.assertRegex(resolved["resolution_sha256"], "^[0-9a-f]{64}$")
+                records = [p for p in result["artifacts"] if Path(p).name == arm.RESOLUTION_FILE]
+                self.assertEqual(len(records), 1)
+                published = json.loads(Path(records[0]).read_bytes())
+                self.assertEqual(published["schema"], arm.RESOLUTION_SCHEMA)
+                self.assertEqual(published["resolution_sha256"], resolved["resolution_sha256"])
+                self.assertEqual(digest(canonical(published["resolution"])),
+                                 resolved["resolution_sha256"])
+                self.assertEqual(published["sdk_records_sha256"],
+                                 result["details"]["environment"]["sdk_records_sha256"])
+                self.assertEqual(published["counts"]["packagesPlanned"],
+                                 len(published["resolution"]["packages"]))
 
     def test_unknown_or_missing_nebular_version_refuses_before_any_sdk_acquisition(self):
         for version in (None, "0.9.0", "0.8", "0.8.1"):
@@ -701,6 +712,7 @@ class CurrentArchArmProducerTests(unittest.TestCase):
         result = arm.execute(h.context)
         status = self.required(result)
         self.assertEqual(status[arm.ENV_GATE], "fail")
+        self.assertFalse(any(Path(p).name == arm.RESOLUTION_FILE for p in result["artifacts"]))
         self.assertEqual(h.build_calls, [])
         self.assertEqual(status[arm.CLEANUP_GATE], "pass")
 
