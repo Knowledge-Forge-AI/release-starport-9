@@ -50,6 +50,31 @@ class ProvisionObservationTests(unittest.TestCase):
         self.assertLessEqual(len(observed), po.MAX_REASON_BYTES)
         self.assertEqual(safe_details({"reason_token": observed}), {"reason_token": observed})
 
+    def test_apt_categories_are_opt_in_and_name_non_network_failures(self):
+        examples = {
+            "unmet-dependencies": b"E: Unable to correct problems, you have held broken packages.",
+            "release-validity": b"E: Release file for http://archive.ubuntu.com/ubuntu/dists/resolute/InRelease "
+                                b"is not valid yet (invalid for another 2min 3s).",
+            "hash-mismatch": b"E: Failed to fetch store:/var/lib/apt/lists/partial/x.lz4  Hash Sum mismatch",
+            "fetch-404": b"E: Failed to fetch http://archive.ubuntu.com/ubuntu/pool/main/x.deb  404  Not Found",
+            "dpkg-error": b"E: Sub-process /usr/bin/dpkg returned an error code (1)",
+            "dpkg-interrupted": b"E: dpkg was interrupted, you must manually run 'dpkg --configure -a'",
+            "apt-lock": b"E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 7",
+        }
+        for category, raw in examples.items():
+            with self.subTest(category=category):
+                self.assertEqual(po.classify_provision_failure(b"", raw, [], apt_failure_diagnostic=True),
+                                 category)
+                self.assertEqual(po.classify_provision_failure(b"", raw, []), "unknown")
+        combined = po.classify_provision_failure(
+            b"Could not resolve host: x", examples["dpkg-error"], [], apt_failure_diagnostic=True)
+        self.assertEqual(combined, "dns dpkg-error")
+        self.assertEqual(safe_details({"reason_token": combined}), {"reason_token": combined})
+        self.assertEqual(po.classify_provision_failure(b"", b"exit 100", [], apt_failure_diagnostic=True),
+                         "unknown")
+        with self.assertRaises(ContractError):
+            po.classify_provision_failure(b"", b"", [], apt_failure_diagnostic=1)
+
     def test_pacman_categories_are_not_emitted_without_opt_in(self):
         for raw in (
                 b"could not satisfy dependencies", b"conflicting files", b"exists in filesystem",

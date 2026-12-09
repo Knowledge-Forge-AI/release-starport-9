@@ -559,6 +559,9 @@ def provision_image(
                 if pacman_failure_diagnostic:
                     observation = classify_provision_failure(run.stdout_bytes, run.stderr_bytes, packages,
                                                              pacman_failure_diagnostic=True)
+                elif family == "apt":
+                    observation = classify_provision_failure(run.stdout_bytes, run.stderr_bytes, packages,
+                                                             apt_failure_diagnostic=True)
                 else:
                     observation = classify_provision_failure(run.stdout_bytes, run.stderr_bytes, packages)
             except Exception:
