@@ -1,0 +1,199 @@
+# ADR 0022: Admit ESA as a target with a source-tree archive evidence profile
+
+Status: **Proposed** (RS9 decision D2). Drafted for the RS9 maintainer's review;
+nothing here is decided, implemented or qualified. No ingestion, publication,
+qualification or confirmation authority is granted to ESA, to its release, or
+to whoever runs an intake against it. Specification:
+[source-tree archive v1alpha1](../specs/rs9-source-tree-archive-v1alpha1.md).
+
+## Context
+
+Ephemeral Snowflake Artificer (ESA) is a Python 3.9+ standard-library source
+tree: `bin/` entry points, `src/esa/`, `recipes/`, legal files and release
+notes. It has no packaging metadata and no runtime dependencies. For v0.1.0 ESA
+has chosen RS9's B0 route ([ADR 0002](0002-github-release-sole-ingestion-authority.md)):
+
+- a published, non-draft GitHub Release on the annotated tag `v0.1.0`;
+- exactly two uploaded assets:
+  - `esa-v0.1.0.tar.gz`, made with `git -c tar.umask=0022 archive` and
+    `gzip -n -9`, with the single root `esa-0.1.0/` and modes `0644`/`0755`;
+  - `SHA256SUMS`, one line covering the archive;
+- `.rs9/` configuration in the tagged tree.
+
+ESA will not tag until RS9 settles D2, D6 and D7.
+
+RS9 cannot authenticate that release today:
+
+1. **Authentication needs a closed evidence profile.** It requires an
+   `[evidence]` table naming one, whose evidence roles must equal that
+   profile's role set exactly (`src/rs9/releases.py`, `src/rs9/profiles.py`
+   `evidence_policy`; [config spec](../specs/rs9-config-v1alpha1.md)
+   "Evidence table amendment").
+2. **No existing profile fits ESA.** The code defines four profiles in
+   `src/rs9/evidence_profile_roles.py`:
+
+   | Profile | Roles | Why it does not fit ESA |
+   |---|---|---|
+   | `tauri-desktop-archive.v1alpha1` | `provenance`, `sbom-spdx`, `third-party-notices`, `npm-wrapper` | Inspects native desktop payloads: ELF and Mach-O binaries, shared-library dependencies, desktop entries, PNG icons, and an npm wrapper corroborated against the registry. ESA has no native binary, no desktop entry, no SBOM and no npm package. Every role would be a fabricated asset. |
+   | `tauri-desktop-archive.v1alpha2` | same as v1alpha1 | Same payload model as v1alpha1, plus repository-authority checks. Same mismatch. |
+   | `npm-package-archive.v1alpha1` | `provenance`, `notice` | Requires a `package/package.json` root, the `npm-package-bin` command policy and Node shebangs. ESA's root is `esa-<version>/`, it has no `package.json`, and its entry points are shell and Python. |
+   | `npm-root-receipt-archive.v1alpha1` | `root-package-receipt` | Validates a Theme Forge producer receipt with fixed package identities. It is literally scoped to named Theme Forge packages. |
+
+   None of the four checks the property ESA's release is built on: the archive
+   is an exact export of the tagged tree. Neither does the generic core. It
+   binds only the selected `source_paths` blobs, accepts in-root symlinks,
+   does not require exact modes, and accepts lightweight tags
+   (`target_basis = "tag-ref"`).
+3. **The nearest committed tenant path also does not fit.** That path is
+   `src/rs9/python_cli_release.py`, which requires a wheel and sdist pair and a
+   tagged `pyproject.toml`. ESA has none of these.
+4. **ESA is not a target.** No RS9 roster, configuration or document names ESA.
+
+**Source discrepancies the maintainer should know about:**
+
+- **The "three profiles" framing is out of date.** The configuration spec and
+  ADR 0004 list three profiles. The code has four: `npm-root-receipt-archive.v1alpha1`
+  is in `PROFILE_ROLES` but not in the spec's closed list.
+- **ADR 0004 and the code disagree about empty evidence lists.** The
+  configuration spec and ADR 0004 say `[evidence].assets` is a "nonempty
+  list". `src/rs9/releases.py` and `rs9.release_core.validate_selection` accept
+  an empty list. This ADR depends on that point (Decision 3).
+- **The earlier intake documents cite a tree that is not this branch's base.**
+  ESA's earlier intake and B0 response documents cite an intake roster
+  (`operators/intake/targets.json`, schema `rs9.operational-targets.v1alpha1`)
+  and intake specs (`rs9-authenticated-intake-v1alpha1`,
+  `rs9-operational-intake-v1alpha1`). They also cite ADRs 0009–0015. All of
+  these exist only on local `main` at `1b019c7`. That commit is not an
+  ancestor of the current `origin/main` tip `f23caa1`, which this ADR is
+  written against. At `f23caa1` there is no intake roster, there are no
+  intake specs, and ADRs 0009–0015 are absent. The working tree of the stale
+  checkout also has untracked ADR drafts numbered 0020 and 0021. **This ADR
+  takes number 0022 so that it collides with none of those.**
+
+## Decision (proposed)
+
+1. **Admit ESA as an RS9 intake target**:
+   - target identifier `esa`;
+   - repository `Knowledge-Forge-AI/ephemeral-snowflake-artificer`, which ESA
+     must confirm;
+   - release `v0.1.0`.
+
+   Admission covers intake only: capture, byte authentication, profile
+   evaluation and an audit record. **ESA's `.rs9/` declares no adapter files.
+   Admission therefore creates no publication target, destination or channel**
+   (see D9).
+2. **Add one closed profile, `source-tree-archive.v1alpha1`.** It authenticates
+   a release whose single payload is a gzip-compressed tar that RS9 proves
+   equal, member for member, to the tagged Git tree. Its native checks are
+   listed in the spec:
+   - an annotated-tag chain of exactly one tag object;
+   - a closed release asset set;
+   - canonical `SHA256SUMS` bytes;
+   - raw header rules, applied while streaming and never extracting to a
+     filesystem;
+   - exact tree, blob and mode equality with the tagged commit;
+   - `VERSION`, release notes, layout and legal-file presence;
+   - fixed non-claim fields in the result.
+3. **The role set is empty: `{}`.** ESA's two-asset shape suffices: the archive
+   is the payload and `SHA256SUMS` is the `[evidence].checksums` file.
+   ESA does **not** add `provenance`, `notice` or other evidence assets:
+   - A tenant-uploaded provenance file would be an unsigned assertion about
+     how the archive was built. RS9 would record it and could not rely on it,
+     the same limit stated for producer receipts in
+     `src/rs9/current_npm_profile.py`. Tree equality proves the property such a
+     file would assert, independently.
+   - A detached notice would duplicate `LICENSE`, `NOTICE` and
+     `COMMERCIAL-LICENSE.md`. Those files are already inside the archive and
+     already bound to tagged blobs.
+
+   Adopting this requires amending the configuration spec and ADR 0004 from
+   "nonempty list" to "a list equal to the profile's role set, which may be
+   empty". The code already allows this.
+4. **Identifier: `source-tree-archive.v1alpha1`.** It follows the existing
+   `<artifact-form>-archive.vN` style (`tauri-desktop-archive`,
+   `npm-package-archive`, `npm-root-receipt-archive`).
+   - It names what RS9 verifies, a source-tree archive. It does not name the
+     tenant's language.
+   - `python-source-archive` was considered and rejected. The profile checks
+     nothing Python-specific: it does not interpret `runtime.constraint`,
+     import code or parse Python. A Python name would imply checks RS9 does
+     not perform, which is the kind of claim inflation this profile exists to
+     prevent.
+   - The name does **not** generalize admission. The profile stays closed,
+     `v1alpha1` is specified and qualified against ESA alone, and any second
+     tenant needs its own review. Several conventions in it are ESA's: root
+     `<project.id>-<version>`, notes at `docs/releases/<tag>.md`, and every
+     executable being a declared command. A second tenant with different
+     conventions needs a successor version, not new fields in `v1alpha1`.
+5. **Configuration authority comes from the tagged tree.** The intent used to
+   build the selection must be the `.rs9/` bytes of the tagged commit. They are
+   captured as source paths and checked against the tree, as
+   `selection_for_intent(..., include_configuration=True)` and
+   `rs9.bootstrap.require_configuration_authority` already do for existing
+   tenants. A caller-supplied `.rs9/` that differs from the tagged one is
+   refused.
+6. **The target roster location is the maintainer's decision.** The roster
+   entry in the spec is given as content, not as a file path, because the
+   current tip has no intake roster (see the discrepancies above). The
+   maintainer must say where it lives before implementation.
+
+## Consequences
+
+- **ESA's two-asset B0 release becomes authenticable,** once the profile is
+  implemented, reviewed and qualified. No ESA receipt, CI verdict or producer
+  attestation becomes an RS9 input.
+- **RS9 gains a strong source-equality proof for one tenant:** every archive
+  byte and mode is tied to the tagged tree. RS9 makes no claim about native
+  qualification, runtime behaviour, signatures or legal sufficiency. The
+  result records these as fixed `false` fields.
+- **ESA must change several things before tagging:** `.rs9/` files, `VERSION`,
+  the release notes path, `tar.umask=0022`, archiving from the tag, no
+  `export-ignore`/`export-subst`/EOL attributes, Git index modes, and the exact
+  `SHA256SUMS` bytes. The spec lists them in full under "What ESA must do".
+- **The generic core needs two additive changes:**
+  - seal `api/tags.json` and `api/ref.json` at authentication, as it already
+    seals the tree and the release metadata;
+  - expose the gzip and tar global headers to profiles.
+
+  The release record schema does not change.
+- **Two documentation amendments go with adoption:** the configuration spec's
+  closed profile list (which should also add the missing
+  `npm-root-receipt-archive.v1alpha1`) and its "nonempty" evidence wording.
+- **Decisions D6, D7, D8 and D9 remain open.** The spec lists them with options
+  and recommendations. Until D7 is decided, any intake result for ESA is
+  information, not RS9 confirmation.
+
+## What would make this wrong
+
+1. **A tenant-supplied evidence asset adds verifiable authority.** If a signed
+   provenance file whose trust root RS9 accepts would add authority that tree
+   equality does not, the empty role set gives that up. No such trust root
+   exists today ([qualification record](../specs/rs9-qualification-record-v1alpha1.md)).
+2. **GitHub tree data cannot stand in for the Git objects.** The design assumes
+   GitHub's recursive tree API is an adequate source of tagged blob SHAs and
+   modes, and that refusing a truncated tree is enough. If either fails, tree
+   equality authenticates against the wrong reference.
+3. **The archive is not a byte-faithful export of the tree.** The design
+   assumes `git archive` under ESA's settings emits exactly the tracked tree
+   (paths, blob bytes, modes) plus directory entries and one global pax
+   header. Attributes, filters or a Git version that change this would make
+   honest releases fail, which is safe, or would show the equality rule is
+   mis-specified.
+4. **A second tenant shows the name is too broad.** If a second tenant needs a
+   different root, notes path or executable rule, the conventions belong in
+   configuration fields of a successor schema. The profile name should then be
+   revisited instead of overloaded.
+5. **Admission is read as permission to publish.** If anyone treats ESA's
+   admission or a passing profile result as publication or confirmation
+   authority without D7 and the mandatory gates, this ADR's boundary has
+   failed.
+
+## Local Links
+
+- [ADR 0001: Tenant contract v1alpha1](0001-tenant-contract-v1alpha1.md)
+- [ADR 0002: GitHub Release ingestion authority](0002-github-release-sole-ingestion-authority.md)
+- [ADR 0004: Ingestion core and evidence profiles](0004-ingestion-core-and-evidence-profiles.md)
+- [Specification: Source-tree archive v1alpha1](../specs/rs9-source-tree-archive-v1alpha1.md)
+- [Specification: Configuration v1alpha1](../specs/rs9-config-v1alpha1.md)
+- [Specification: Release record v1alpha1](../specs/rs9-release-record-v1alpha1.md)
+- [Specification: Qualification record v1alpha1](../specs/rs9-qualification-record-v1alpha1.md)
