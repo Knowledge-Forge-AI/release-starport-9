@@ -1,8 +1,12 @@
 # Source-tree archive evidence profile v1alpha1
 
-Status: **Proposed**, for RS9 decision D2. It is not implemented, not
-qualified, and not accepted by `rs9.contract validate`. It grants no ingestion,
-publication, qualification or confirmation authority. See
+Status: **Accepted contract** for the `source-tree-archive.v1alpha1` profile.
+ADR 0022 was accepted on 2026-12-14 by RS9 maintainer decision (D2), as
+drafted at commit e8cd6ea. The profile is **not yet implemented** and **not
+qualified**, and `rs9.contract validate` does not accept it yet.
+Implementation and qualification Stages A and B remain to be done. D6 to D9
+remain open (see "Open RS9 decisions this does not settle"). The spec grants
+no ingestion, publication, qualification or confirmation authority. See
 [ADR 0022](../adr/0022-esa-target-and-source-tree-archive-profile.md).
 
 Profile identifier: `source-tree-archive.v1alpha1`. First and only target in

@@ -1,9 +1,11 @@
 # ADR 0022: Admit ESA as a target with a source-tree archive evidence profile
 
-Status: **Proposed** (RS9 decision D2). Drafted for the RS9 maintainer's review;
-nothing here is decided, implemented or qualified. No ingestion, publication,
-qualification or confirmation authority is granted to ESA, to its release, or
-to whoever runs an intake against it. Specification:
+Status: **Accepted** on 2026-12-14 by RS9 maintainer decision (RS9 decision D2),
+as drafted at commit e8cd6ea. Acceptance settles the design only. Nothing here
+is implemented or qualified yet, and decisions D6 to D9 remain open (see
+"Review status"). No ingestion, publication, qualification or confirmation
+authority is granted to ESA, to its release, or to whoever runs an intake
+against it. Specification:
 [source-tree archive v1alpha1](../specs/rs9-source-tree-archive-v1alpha1.md).
 
 ## Context
@@ -380,7 +382,39 @@ RS9 cannot authenticate that release today:
   |---|---|---|
   | R13: short-stream gzip fixtures had the wrong refusing layer | minor | Accepted, applied as Codex amended it. The short-stream row is split. Bad CRC32 or ISIZE, and malformed non-zero data after the trailer, stay generic-core rows where read-ahead meets them. Valid concatenated gzip members and trailing zero bytes go to profile check 3, with the authentication-acceptance precondition, on any stream length. Check 3 now says the generic composition does not enforce exactly one gzip member followed immediately by end of file. The R11 row above is corrected. As Codex noted, the 10,240-byte boundary is now measured from the end of the complete two-block marker. |
 
-  The designated review has not yet seen these last amendments.
+- **Designated re-review: run on e8cd6ea.** The maintainer ran it on
+  2026-12-14 against the 14e3633..e8cd6ea diff. It found R13 closed and R11,
+  R4, R6 and R8 met at specification level, raised no new findings, and
+  recommended accepting the drafts at e8cd6ea. Its probes covered only the
+  generic inspector's behaviour, not the unimplemented profile.
+
+**Acceptance.** On 2026-12-14 the RS9 maintainer decided D2: this ADR is
+accepted as drafted at e8cd6ea. The
+[source-tree archive v1alpha1 spec](../specs/rs9-source-tree-archive-v1alpha1.md)
+is the accepted contract for the `source-tree-archive.v1alpha1` profile.
+
+**Still to do:**
+- implementation, by the implementer role;
+- qualification Stage A (pre-publication);
+- qualification Stage B (live authentication of the published release, and
+  D7 approval).
+
+Until both stages pass, any RS9 output about ESA is information, not
+confirmation.
+
+**Decisions still open,** with the spec's options and recommendations:
+
+- **D6, publishing the `(archive_sha256, commit)` and
+  `(tag, tag_object, commit)` mapping.** Recommended: an unsigned
+  canonical mapping document on an RS9-owned origin, published after D7
+  approval.
+- **D7, the role that confirms intake.** Recommended: the RS9 maintainer,
+  as attended approver of the exact record and profile-result hashes.
+- **D8, offline dry-run and prerelease rehearsal.** Recommended: the
+  offline checker is mandatory. A prerelease rehearsal is ESA's choice, and
+  needs its own admission.
+- **D9, byte preservation in RS9 outputs.** Recommended: no channels for
+  v0.1.0, and a per-channel rule when ESA first declares an adapter.
 
 ## Local Links
 
