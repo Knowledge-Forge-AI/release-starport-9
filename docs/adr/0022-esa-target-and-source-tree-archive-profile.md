@@ -258,6 +258,17 @@ RS9 cannot authenticate that release today:
   | R3: rehearsal and patch-release recovery are outside the admission | major | Accepted, using the reviewer's second option. Both paths need a further admission decision and their own roster entry before publication. Qualification cannot complete through them under the present admission, and the v0.1.0 entry is never repurposed. |
   | R4: required test codes contradict the pipeline order | minor | Accepted. Tests are split into evaluator-level tests (`SOURCE_TREE_*` codes) and pipeline-level tests, which expect the generic core's earlier refusals (`COMMAND_PATH`, `MISSING_EVIDENCE`). Generic codes are not remapped. |
 
+- **Designated re-review: run on 01c03ba.** The maintainer ran it on
+  2026-12-14 against the b7ea94d..01c03ba diff. It found R1 and R3 met, and
+  D2-01 fully met at specification level. R2 and R4 were partly met, and
+  D2-06 not yet met. It raised two new findings, recommended revising before
+  acceptance, and found nothing blocking. Dispositions:
+
+  | Finding | Severity | Disposition |
+  |---|---|---|
+  | R5 (completes R2 and D2-06): the offline checker skips the generic selection, path and archive checks | major | Accepted. The checker now normalizes configuration first, and derives the same effective limits as intake from `validate_selection`. It then runs the generic inspector (path safety, duplicates, member, size and ratio bounds, command policy) before the profile rules. The inspector and the profile rules take a verified in-memory snapshot, so both callers share them; this needs an additive change to `inspect_selected_archive`. Parity cases added for non-NFC and backslash paths, duplicate members and exceeded bounds. |
+  | R6 (completes R4): every table row was required to refuse at the evaluator | minor | Accepted. Each case now names its layer: shared-rule unit, authentication pipeline, profile evaluator, roster and intake, or offline checker. It must refuse with its code at that layer only. Earlier generic refusals stay as documented, and crafted sealed captures never count as real authentication. Cases run by both the pipeline and the checker must give the same refusal. |
+
   The designated review has not yet seen these last amendments.
 
 ## Local Links
