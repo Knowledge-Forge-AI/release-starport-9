@@ -2,8 +2,8 @@
 
 Status: **Accepted** on 2026-12-14 by RS9 maintainer decision (RS9 decision D2),
 as drafted at commit e8cd6ea. Acceptance settles the design only. Nothing here
-is implemented or qualified yet, and decisions D6 to D9 remain open (see
-"Review status"). No ingestion, publication, qualification or confirmation
+is implemented or qualified yet. Decisions D6 to D9 were decided the same day,
+as recommended (see "Review status"). No ingestion, publication, qualification or confirmation
 authority is granted to ESA, to its release, or to whoever runs an intake
 against it. Specification:
 [source-tree archive v1alpha1](../specs/rs9-source-tree-archive-v1alpha1.md).
@@ -195,8 +195,9 @@ RS9 cannot authenticate that release today:
 - **Two documentation amendments go with adoption:** the configuration spec's
   closed profile list (which should also add the missing
   `npm-root-receipt-archive.v1alpha1`) and its "nonempty" evidence wording.
-- **Decisions D6, D7, D8 and D9 remain open.** The spec lists them with options
-  and recommendations. Until D7 is decided, any intake result for ESA is
+- **Decisions D6, D7, D8 and D9 were decided on 2026-12-14** as the spec
+  recommends (see "Review status"). Until the maintainer approves an exact
+  record under D7, after qualification Stage B, any intake result for ESA is
   information, not RS9 confirmation.
 
 ## What would make this wrong
@@ -402,19 +403,23 @@ is the accepted contract for the `source-tree-archive.v1alpha1` profile.
 Until both stages pass, any RS9 output about ESA is information, not
 confirmation.
 
-**Decisions still open,** with the spec's options and recommendations:
+**Decisions D6 to D9, decided on 2026-12-14** by the RS9 maintainer,
+exactly as the spec recommended:
 
 - **D6, publishing the `(archive_sha256, commit)` and
-  `(tag, tag_object, commit)` mapping.** Recommended: an unsigned
-  canonical mapping document on an RS9-owned origin, published after D7
-  approval.
-- **D7, the role that confirms intake.** Recommended: the RS9 maintainer,
-  as attended approver of the exact record and profile-result hashes.
-- **D8, offline dry-run and prerelease rehearsal.** Recommended: the
-  offline checker is mandatory. A prerelease rehearsal is ESA's choice, and
-  needs its own admission.
-- **D9, byte preservation in RS9 outputs.** Recommended: no channels for
-  v0.1.0, and a per-channel rule when ESA first declares an adapter.
+  `(tag, tag_object, commit)` mapping.** RS9 publishes a canonical, unsigned
+  mapping document on an RS9-owned origin, only after the D7 role has
+  approved the exact record. Until then RS9 publishes nothing.
+- **D7, the role that confirms intake.** The RS9 maintainer, as attended
+  approver, approves the exact release-record and profile-result hashes in a
+  reviewed RS9 commit.
+- **D8, offline dry-run and prerelease rehearsal.** The offline checker is
+  mandatory and ships with the profile. A prerelease rehearsal is optional,
+  is ESA's choice, and needs its own admission decision and roster entry.
+- **D9, byte preservation in RS9 outputs.** There are no channels for
+  v0.1.0. When ESA first declares an adapter, a per-channel rule applies:
+  outputs preserve the exact uploaded bytes, or bind any transformation to
+  the authenticated archive digest and record it.
 
 ## Local Links
 

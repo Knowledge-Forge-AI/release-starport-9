@@ -5,7 +5,7 @@ ADR 0022 was accepted on 2026-12-14 by RS9 maintainer decision (D2), as
 drafted at commit e8cd6ea. The profile is **not yet implemented** and **not
 qualified**, and `rs9.contract validate` does not accept it yet.
 Implementation and qualification Stages A and B remain to be done. D6 to D9
-remain open (see "Open RS9 decisions this does not settle"). The spec grants
+were decided on 2026-12-14 as recommended (see "RS9 decisions D6 to D9"). The spec grants
 no ingestion, publication, qualification or confirmation authority. See
 [ADR 0022](../adr/0022-esa-target-and-source-tree-archive-profile.md).
 
@@ -598,8 +598,8 @@ Notes for ESA:
 9. **Do not tag until the pre-publication gate has passed** (Stage A under
    "Qualification" below). That gate is spec acceptance, implementation,
    hermetic and offline-fixture qualification, and a clean offline-checker
-   run (D8) on ESA's candidate commit and archive. ESA has also said it will
-   wait for D6 and D7 to be decided. Live acceptance (Stage B) needs the
+   run (D8) on ESA's candidate commit and archive. ESA had said it would
+   wait for D6 and D7; both were decided on 2026-12-14. Live acceptance (Stage B) needs the
    published release, so it necessarily comes after tagging.
 
 ESA needs **no** extra evidence assets: no provenance file, no detached notice
@@ -818,13 +818,18 @@ repurposed for another release.
 The profile is "usable" for ESA only after steps 1 to 6. Before that, any
 RS9 output about ESA is information, not confirmation.
 
-## Open RS9 decisions this does not settle
+## RS9 decisions D6 to D9
+
+**Decided on 2026-12-14** by the RS9 maintainer, each exactly as its
+recommendation below states. The options are kept for the record.
 
 D3 is moot under B0, because there is no detached hand-off file. D4 is settled
 by ESA withdrawing its request that RS9 give authority to ESA qualification
 receipts. Neither is reopened here.
 
 ### D6: publishing the `(archive_sha256, commit)` and `(tag, tag_object, commit)` mapping
+
+**Decided (2026-12-14):** the recommendation, option (b).
 
 - **Option (a): RS9 publishes nothing.** The tag and `SHA256SUMS` on ESA's own
   release already carry the mapping. RS9 returns its audit record to the ESA
@@ -851,6 +856,8 @@ receipts. Neither is reopened here.
 
 ### D7: the role that confirms intake
 
+**Decided (2026-12-14):** the recommendation, option (a).
+
 - **Option (a): the RS9 maintainer, as attended approver.** The maintainer
   approves the exact record and profile-result hashes, consistent with the
   qualification-record rule requiring "an independent attended approver".
@@ -864,6 +871,8 @@ receipts. Neither is reopened here.
   signing infrastructure.
 
 ### D8: offline dry-run and prerelease rehearsal
+
+**Decided (2026-12-14):** the recommendation, option (c) with option (a) mandatory.
 
 - **Option (a): an offline checker** with this signature:
 
@@ -962,6 +971,8 @@ receipts. Neither is reopened here.
   ESA's choice, because it publishes a visible prerelease on ESA's repository.
 
 ### D9: byte preservation in RS9 outputs
+
+**Decided (2026-12-14):** the recommendation: option (c) now, option (b) when ESA first declares an adapter.
 
 - **Option (a): every ESA output preserves the exact uploaded bytes.** This
   allows only pass-through channels, such as a Homebrew URL or Nix `fetchurl`
