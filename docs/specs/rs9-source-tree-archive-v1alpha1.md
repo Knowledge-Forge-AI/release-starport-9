@@ -143,19 +143,44 @@ The generic inspector already refuses:
 
 The profile adds:
 
-- **One gzip member, no gzip-level metadata to interpret.** The stream is a
-  single gzip member with no bytes after it. Header name and mtime are
-  recorded, not required; `gzip -n` writes neither.
+**These checks need an RS9-owned raw reader.** They cannot be built on
+`inspect_archive` or on Python's `tarfile`/`gzip` modules:
+
+- `tarfile` consumes `g`/`x` pax headers and GNU `L`/`K` long-name headers
+  without yielding them as members;
+- it reports contiguous (`7`), old-style regular (`\0`) and GNU sparse (`S`)
+  members as ordinary files;
+- it merges the global `comment` into every member's `pax_headers`, so a
+  naive per-member key check would refuse every honest archive;
+- it stops at the end-of-archive marker, and Python's `gzip` silently skips
+  trailing zero bytes after a member, so neither sees a second gzip member or
+  trailing data.
+
+The reader parses the gzip framing to end of file and walks the decompressed
+stream's 512-byte headers itself. It runs in the same pass that hashes the
+archive bytes (see "Byte re-binding" below).
+
+- **Exactly one gzip member, nothing after it.** The reader parses the
+  member header, inflates to the end of the deflate stream, checks the CRC32
+  and ISIZE trailer, and requires end of file immediately after the 8-byte
+  trailer (`SOURCE_TREE_GZIP`). Header name and mtime are recorded, not
+  required; `gzip -n` writes neither.
 - **Nothing after the tar end-of-archive marker except zero bytes.**
   Otherwise `SOURCE_TREE_TRAILING`.
-- **At most one global pax header, and it binds the commit.** Its only key
-  must be `comment`, whose value equals the tagged commit SHA. `git archive`
-  writes exactly this when given a commit or tag. Absence, any other key, or
-  per-member pax keys other than `path`/`linkpath` length extensions are
-  refused (`SOURCE_TREE_PAX`).
-- **Allowed member types:** regular files (`0`) and directories (`5`) only.
-  Symlinks are refused (`SOURCE_TREE_MEMBER_TYPE`), even though the generic
-  core accepts in-root symlinks.
+- **Every header is well formed.** The ustar magic and version are valid
+  and each header's checksum is correct (`SOURCE_TREE_HEADER`).
+- **Exactly one global pax header, as the first record, binding the
+  commit.** Its only key is `comment`, whose value equals the tagged commit
+  SHA. `git archive` writes exactly this when given a commit or tag (verified
+  for an annotated tag: the commit SHA, not the tag object). Absence, a
+  second `g` record, a `g` record anywhere else, or any other global key is
+  refused (`SOURCE_TREE_PAX`). Local `x` records may carry only `path` and
+  `linkpath` length extensions. Global and local keys are told apart by
+  their raw record type, never by `tarfile`'s merged view.
+- **Allowed record types:** `g` (first record only), `x`, regular files
+  (`0`) and directories (`5`). `\0`, `7`, `S`, `L`, `K`, symlinks (`2`) and
+  any `GNU.sparse.*` key are refused (`SOURCE_TREE_MEMBER_TYPE`). Symlinks are
+  refused even though the generic core accepts in-root symlinks.
 - **Exact modes:** directories `0755`, regular files exactly `0644` or `0755`
   (`SOURCE_TREE_MODE`).
 - **The root is `<project.id>-<version>`.** For ESA that is `esa-0.1.0`. The
@@ -168,6 +193,16 @@ The profile adds:
   tenant-configurable prohibited-path list.
 - **Owner, group and mtime are recorded, never required.** `git archive`
   writes uid and gid 0 and the commit time.
+
+**Byte re-binding.** Existing profiles detect a capture directory modified
+after authentication only through the payload manifest hash. That manifest
+leaves out the pax comment, gzip header, owner and mtime fields and trailing
+bytes, so header-only tampering after `authenticate_release` would go
+unseen. The profile therefore hashes the archive bytes in the same pass that
+runs the raw reader, and requires the hash to equal
+`capture.asset_metadata[name]["sha256"]` (`SOURCE_TREE_REBIND`). It may
+instead read the archive once into memory and verify the hash before
+parsing.
 
 ### 4. Exact tree, blob and mode equality with the tagged commit
 
@@ -189,6 +224,19 @@ root prefix and its `/` removed (the root entry itself excluded). Then:
 - **Every regular file's blob ID matches.** For each regular file, the SHA-1
   of `blob <size>\0<bytes>`, computed from the archive bytes in the visitor
   pass, equals the tree entry's `sha` (`SOURCE_TREE_BLOB`).
+- **The root tree hash is recomputed natively.** Once the path sets are
+  equal, the archive holds every path, mode and blob ID. The profile
+  rebuilds the Git tree objects (`<mode> <name>\0<20-byte id>`, Git's
+  ordering, `40000` for trees) and requires the root hash to equal the sealed
+  record's `tag.tree` (`SOURCE_TREE_ROOT_HASH`). This proves equality with
+  the tagged commit's tree without trusting the entries GitHub's tree API
+  returned. The API comparison stays as a cross-check.
+- **Limit: blob and tree IDs are plain SHA-1.** Git itself uses a
+  collision-detecting SHA-1; `hashlib` does not. A chosen-prefix colliding
+  blob pair would satisfy these checks. The result also binds each member's
+  SHA-256 through the payload manifest hash, and the roster pins the archive
+  SHA-256, so a colliding substitute after first intake is still refused.
+  The result records `sha1_collision_resistance_asserted: false`.
 - **The result binds both sides.** It records the canonical tree hash, the
   archive manifest hash, the member count and the executable path set.
 
@@ -216,9 +264,12 @@ Consequences of this rule:
   "finalized".** It records their blob ID and SHA-256 and emits
   `release_notes_finality_asserted: false`. Finality, such as the absence of
   draft markers, is ESA's pre-publication check.
-- **`.rs9/project.toml` and `.rs9/releases.toml` exist as `100644` blobs.** No
-  other entry exists under `.rs9/`, matching the configuration spec's closed
-  file set (`SOURCE_TREE_CONFIGURATION`).
+- **`.rs9/project.toml` and `.rs9/releases.toml` exist as `100644` blobs.**
+  Any other entry under `.rs9/` must be one of the configuration spec's
+  closed set of optional adapter files, also a `100644` blob
+  (`SOURCE_TREE_CONFIGURATION`). Every `.rs9/` file present is captured and
+  bound (check 6), so ESA can add an adapter later without a new profile
+  version.
 - **Every `license.files` entry exists as a `100644` blob.** The license
   expression passes the existing SPDX syntax check. RS9 makes no
   legal-sufficiency, reconciliation or compatibility determination.
@@ -227,12 +278,24 @@ Consequences of this rule:
 
 The intent is normalized **only** from the `.rs9/` bytes captured at the tagged
 commit and bound to its blobs (`include_configuration=True`, together with
-`rs9.bootstrap.require_configuration_authority`). If the caller supplies a
-`.rs9/` that differs, the operation is refused.
+`rs9.bootstrap.require_configuration_authority`).
+
+**What exists today is not enough.** `require_configuration_authority` checks
+only that the caller's intent lists the tagged files' SHA-256 digests in
+`evidence.inputs`. It never re-normalizes the bytes, so a hand-edited intent
+carrying the right digests passes, and the selection is derived from that
+intent. The profile therefore adds:
+
+- re-normalize the captured `.rs9/project.toml` and `.rs9/releases.toml`
+  (and any adapter files present) with the version read from `VERSION`;
+- require deep equality between that result and the caller's intent,
+  ignoring only `targets` and destination hashes (`SOURCE_TREE_INTENT`);
+- require the record's `selection_sha256` to equal the hash of
+  `selection_for_intent(renormalized)` (`SOURCE_TREE_SELECTION`).
 
 `selection_for_intent` needs a profile branch. Its `source_paths` are exactly:
 
-`license.files` ∪ {`.rs9/project.toml`, `.rs9/releases.toml`, `VERSION`, `docs/releases/<tag>.md`}
+`license.files` ∪ {every `.rs9/` file in the tagged tree} ∪ {`VERSION`, `docs/releases/<tag>.md`}
 
 That set excludes `package.json`. Today every non-Tauri profile adds
 `package.json`, which ESA does not have, so capture would fail. Payload rows
@@ -286,7 +349,8 @@ The profile result (`rs9.evidence-profile-result.v1alpha1`, profile-owned
   "release_notes_finality_asserted": false,
   "legal_resolution": false,
   "publication_authorized": false,
-  "confirmation_issued": false
+  "confirmation_issued": false,
+  "sha1_collision_resistance_asserted": false
 }
 ```
 
@@ -394,10 +458,18 @@ Notes for ESA:
    - submodules;
    - `export-ignore`, `export-subst`, `text`/`eol` and `filter` attributes;
    - any tracked `.git`-named path.
+
+   Attributes are not the only risk: `git archive` also applies working-tree
+   conversion from Git *configuration*. Under `core.autocrlf=true` it writes
+   `VERSION` as `0.1.0\r\n`. Step 6 therefore pins the conversion settings.
 5. **Create the annotated tag `v0.1.0` directly on the release commit.** Do not
    nest it.
 6. **Build the archive from the tag:**
-   `git -c tar.umask=0022 archive --format=tar --prefix=esa-0.1.0/ v0.1.0 | gzip -n -9 > esa-v0.1.0.tar.gz`
+   `git -c tar.umask=0022 -c core.autocrlf=false -c core.eol=lf archive --format=tar --prefix=esa-0.1.0/ v0.1.0 | gzip -n -9 > esa-v0.1.0.tar.gz`
+
+   Run the D8 offline checker on the archive and `SHA256SUMS` before
+   uploading. If ESA's Git configuration defines `filter.*` drivers, build in
+   an environment without them.
 7. **Write `SHA256SUMS`** as exactly one line: the lowercase hex digest, two
    spaces, `esa-v0.1.0.tar.gz`, then LF.
 8. **Publish a non-draft, non-prerelease GitHub Release** on `v0.1.0` with
@@ -420,18 +492,29 @@ choose the location. Recommended content:
 ```json
 "esa": {
   "repository": "Knowledge-Forge-AI/ephemeral-snowflake-artificer",
+  "repository_id": "<pinned at admission>",
   "tag": "v0.1.0",
   "evidence_profile": "source-tree-archive.v1alpha1",
   "prerelease": "reject",
   "release_id": null,
   "commit": null,
   "tag_object": null,
-  "archive_sha256": null
+  "archive_sha256": null,
+  "checksums_sha256": null
 }
 ```
 
-- **The `null` pins** are filled only from a reviewed first authentication of
-  the published release. They are never filled from ESA's say-so.
+- **`repository_id` is pinned at admission,** from the repository's numeric
+  GitHub ID, before any release exists. A deleted-and-recreated or
+  transferred repository with the same name can reproduce identical public Git
+  objects. ADR 0002 says a digest authenticates content consistency, not the
+  right publisher, so the name alone is not enough.
+- **The `null` pins** (including the `SHA256SUMS` digest) are filled only from
+  a reviewed first authentication of the published release. They are never
+  filled from ESA's say-so.
+- **`prerelease` is a cross-check, not a second authority.** The tagged
+  `.rs9/releases.toml` is the authority. If the roster value disagrees with
+  it, intake is refused; neither value wins.
 - **After pinning, a changed value refuses later intakes.** This covers a moved
   tag, a replaced tag object or a re-uploaded asset.
 - **Admission to the roster grants intake only.**
@@ -447,6 +530,15 @@ choose the location. Recommended content:
    - the sealed `ref`/`tags` accessors;
    - the selection branch;
    - the destination-free intake normalization;
+   - **an intake driver.** No current entry point can run this profile:
+     `rs9.ingestion` requires a desktop `legacy_ingestion` view (otherwise
+     `SHADOW_PROFILE`), and the operator, planner and candidate drivers are
+     bootstrap- or destination-bound. The driver chains capture →
+     `authenticate_release` → configuration authority with re-normalization
+     (check 6) → `evaluate_profile`. Its outputs are the release record, the
+     profile result and their hashes, with no destination or publication
+     artefact;
+   - the raw gzip and tar header reader (check 3);
    - the profile evaluator.
 3. **Hermetic tests from synthetic Git repositories built at test time** (no
    network). Every row in this table must refuse with its stated code:
@@ -463,8 +555,17 @@ choose the location. Recommended content:
    | Symlink or submodule in the tree | `SOURCE_TREE_ENTRY_TYPE` / `SOURCE_TREE_MEMBER_TYPE` |
    | Extra executable; command not executable | `SOURCE_TREE_EXECUTABLES` |
    | `VERSION` mismatch or missing; notes missing | `SOURCE_TREE_VERSION` / `SOURCE_TREE_NOTES` |
-   | Trailing non-zero data after the tar end-of-archive marker; second gzip member | `SOURCE_TREE_TRAILING` |
-   | Caller `.rs9/` differs from tagged `.rs9/` | configuration-authority refusal |
+   | Trailing non-zero data after the tar end-of-archive marker | `SOURCE_TREE_TRAILING` |
+   | Second gzip member; trailing bytes after the gzip trailer; bad CRC32/ISIZE | `SOURCE_TREE_GZIP` |
+   | Bad header checksum or ustar magic | `SOURCE_TREE_HEADER` |
+   | Missing, second or misplaced `g` record; extra global key | `SOURCE_TREE_PAX` |
+   | Contiguous (`7`), old-style (`\0`), GNU sparse (`S`) or GNU long-name (`L`/`K`) records; `GNU.sparse.*` keys | `SOURCE_TREE_MEMBER_TYPE` |
+   | Archive bytes changed in the capture directory after authentication (header-only edit) | `SOURCE_TREE_REBIND` |
+   | Tree API entries edited so they no longer hash to `tag.tree` | `SOURCE_TREE_ROOT_HASH` |
+   | Hand-edited intent with correct input digests (other repository, commands, tag or prerelease) | `SOURCE_TREE_INTENT` |
+   | Selection hash not derived from the re-normalized intent | `SOURCE_TREE_SELECTION` |
+   | Roster `repository_id` or `prerelease` disagrees with the capture or the tagged `.rs9/` | roster refusal |
+   | Archive built with `core.autocrlf=true` | `SOURCE_TREE_BLOB` |
 
 4. **Offline captured-fixture authentication.** A recorded capture directory
    (`api/*.json` and `assets/`) for a synthetic release passes
@@ -531,8 +632,11 @@ receipts. Neither is reopened here.
 
   `rs9 source-tree-archive check PROJECT --archive FILE --checksums FILE --git-dir DIR --tag TAG`
 
-  It runs checks 2 to 7 against a local Git repository (`git ls-tree -r`, the
-  tag object) and makes no network calls. Its output is labelled
+  It runs the `SHA256SUMS` byte check from check 2 and checks 3 to 7 against
+  a local Git repository. The closed GitHub asset set and the GitHub `digest`
+  agreement need the published release and cannot be checked offline. It
+  reads the local repository (`git ls-tree -r`, the tag object) and makes no
+  network calls. Its output is labelled
   non-authoritative. It lets ESA catch mode, attribute and checksum mistakes
   before burning the tag.
 - **Option (b): a public prerelease rehearsal.** ESA publishes a public
@@ -561,17 +665,20 @@ receipts. Neither is reopened here.
 
 ## What would make this wrong
 
-1. **The GitHub tree API is not the Git object tree.** If GitHub's recursive
-   tree API reports modes or blob SHAs that differ from the Git objects, or
-   omits entries without setting `truncated`, check 4 authenticates against the
-   wrong reference.
+1. **The native root-hash recomputation is wrong.** Check 4 no longer trusts
+   GitHub's tree API entries: it rebuilds the tree objects from the archive and
+   compares the root hash with the sealed `tag.tree`. If that rebuild differs
+   from Git's own tree encoding (ordering, mode strings, empty directories),
+   honest releases fail, which is safe; if it accepts a tree Git would encode
+   differently, equality is not proved.
 2. **An honest `git archive` fails.** A Git version or configuration under
    which `git archive` from an annotated tag emits other pax keys, no commit
    comment, other directory modes or extra entries would make honest releases
    fail. That is safe, but it means the header rules are mis-specified.
 3. **Tree equality misses a difference.** If two archives with different
    extracted content can both pass check 4 (for example through tar features
-   Python's streaming reader normalizes silently), equality is not exact.
+   the raw reader in check 3 fails to refuse, or a SHA-1 collision before the
+   archive digest is pinned), equality is not exact.
 4. **A tenant evidence asset turns out necessary.** If a later threat
    (repository compromise with a consistent tag, tree and archive) needs
    evidence that tree equality cannot give, the empty role set is insufficient.

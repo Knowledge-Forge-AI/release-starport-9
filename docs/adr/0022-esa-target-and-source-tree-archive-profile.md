@@ -42,8 +42,9 @@ RS9 cannot authenticate that release today:
    None of the four checks the property ESA's release is built on: the archive
    is an exact export of the tagged tree. Neither does the generic core. It
    binds only the selected `source_paths` blobs, accepts in-root symlinks,
-   does not require exact modes, and accepts lightweight tags
-   (`target_basis = "tag-ref"`).
+   does not require exact modes, and accepts lightweight tags (an empty
+   `tag_objects` chain). Its `target_basis` field records only whether the
+   release's `target_commitish` is a commit SHA.
 3. **The nearest committed tenant path also does not fit.** That path is
    `src/rs9/python_cli_release.py`, which requires a wheel and sdist pair and a
    tagged `pyproject.toml`. ESA has none of these.
@@ -51,13 +52,19 @@ RS9 cannot authenticate that release today:
 
 **Source discrepancies the maintainer should know about:**
 
-- **The "three profiles" framing is out of date.** The configuration spec and
-  ADR 0004 list three profiles. The code has four: `npm-root-receipt-archive.v1alpha1`
-  is in `PROFILE_ROLES` but not in the spec's closed list.
-- **ADR 0004 and the code disagree about empty evidence lists.** The
+- **The documented profile lists are out of date, and differ from each
+  other.** ADR 0004 lists two profiles (`tauri-desktop-archive.v1alpha1` and
+  `npm-package-archive.v1alpha1`). The configuration spec lists three. The
+  code has four: `npm-root-receipt-archive.v1alpha1` is in `PROFILE_ROLES`
+  but in neither document.
+- **Empty evidence lists are a latent, not a live, disagreement.** The
   configuration spec and ADR 0004 say `[evidence].assets` is a "nonempty
-  list". `src/rs9/releases.py` and `rs9.release_core.validate_selection` accept
-  an empty list. This ADR depends on that point (Decision 3).
+  list". `src/rs9/releases.py` has no non-empty check: it requires the role
+  set to equal `PROFILE_ROLES[profile]` exactly. No registered profile has an
+  empty role set, so an empty list is refused today (`EVIDENCE_ROLES`). It
+  becomes reachable once an empty-role profile is registered.
+  `rs9.release_core.validate_selection` accepts an empty list
+  unconditionally. This ADR depends on that point (Decision 3).
 - **The earlier intake documents cite a tree that is not this branch's base.**
   ESA's earlier intake and B0 response documents cite an intake roster
   (`operators/intake/targets.json`, schema `rs9.operational-targets.v1alpha1`)
@@ -108,7 +115,8 @@ RS9 cannot authenticate that release today:
 
    Adopting this requires amending the configuration spec and ADR 0004 from
    "nonempty list" to "a list equal to the profile's role set, which may be
-   empty". The code already allows this.
+   empty". The validators need no change for this: registering the empty
+   role set is enough.
 4. **Identifier: `source-tree-archive.v1alpha1`.** It follows the existing
    `<artifact-form>-archive.vN` style (`tauri-desktop-archive`,
    `npm-package-archive`, `npm-root-receipt-archive`).
@@ -125,13 +133,17 @@ RS9 cannot authenticate that release today:
      `<project.id>-<version>`, notes at `docs/releases/<tag>.md`, and every
      executable being a declared command. A second tenant with different
      conventions needs a successor version, not new fields in `v1alpha1`.
-5. **Configuration authority comes from the tagged tree.** The intent used to
-   build the selection must be the `.rs9/` bytes of the tagged commit. They are
-   captured as source paths and checked against the tree, as
-   `selection_for_intent(..., include_configuration=True)` and
-   `rs9.bootstrap.require_configuration_authority` already do for existing
-   tenants. A caller-supplied `.rs9/` that differs from the tagged one is
-   refused.
+5. **Configuration authority comes from the tagged tree, and is
+   re-derived.** The intent used to build the selection must be the one
+   normalized from the `.rs9/` bytes of the tagged commit. Today
+   `rs9.bootstrap.require_configuration_authority` checks only that the
+   caller's intent *names* the tagged files' SHA-256 digests in its
+   `evidence.inputs`. It does not re-normalize those bytes, so a hand-edited
+   intent with the right digests (a different repository, commands, tag or
+   prerelease policy) would pass. This profile therefore re-normalizes the
+   captured `.rs9/` bytes and requires the caller's intent to equal the
+   result, and requires the selection hash to equal the selection derived
+   from it (spec, check 6). This is new behaviour, not existing behaviour.
 6. **The target roster location is the maintainer's decision.** The roster
    entry in the spec is given as content, not as a file path, because the
    current tip has no intake roster (see the discrepancies above). The
@@ -153,7 +165,11 @@ RS9 cannot authenticate that release today:
 - **The generic core needs two additive changes:**
   - seal `api/tags.json` and `api/ref.json` at authentication, as it already
     seals the tree and the release metadata;
-  - expose the gzip and tar global headers to profiles.
+  - an RS9-owned raw reader for the gzip framing and the 512-byte tar
+    headers, which Python's `tarfile` hides (spec, check 3).
+  - an intake driver: no current entry point runs a non-desktop profile
+    without a destination file and a desktop shadow view (spec,
+    "Qualification").
 
   The release record schema does not change.
 - **Two documentation amendments go with adoption:** the configuration spec's
@@ -169,10 +185,10 @@ RS9 cannot authenticate that release today:
    provenance file whose trust root RS9 accepts would add authority that tree
    equality does not, the empty role set gives that up. No such trust root
    exists today ([qualification record](../specs/rs9-qualification-record-v1alpha1.md)).
-2. **GitHub tree data cannot stand in for the Git objects.** The design assumes
-   GitHub's recursive tree API is an adequate source of tagged blob SHAs and
-   modes, and that refusing a truncated tree is enough. If either fails, tree
-   equality authenticates against the wrong reference.
+2. **The archive-side tree rebuild is not Git's.** The design recomputes the
+   root tree hash from the archive and compares it with the sealed commit
+   tree, so it does not trust GitHub's tree API entries. If that rebuild
+   diverges from Git's tree encoding, equality is not proved.
 3. **The archive is not a byte-faithful export of the tree.** The design
    assumes `git archive` under ESA's settings emits exactly the tracked tree
    (paths, blob bytes, modes) plus directory entries and one global pax
@@ -187,6 +203,20 @@ RS9 cannot authenticate that release today:
    admission or a passing profile result as publication or confirmation
    authority without D7 and the mandatory gates, this ADR's boundary has
    failed.
+
+## Review status
+
+- **Fresh-context adversarial review: done.** A reviewer that did not write
+  these drafts checked them against the RS9 code and ran `git archive`,
+  `gzip` and `tarfile` experiments. It raised fifteen findings, all accepted.
+  The amendments are the re-derived configuration authority, the raw gzip and
+  tar reader, byte re-binding, native root-hash recomputation, the
+  `repository_id` and `SHA256SUMS` pins, the adapter-file allowance, the
+  intake driver, the corrected source discrepancies and the pinned
+  `git archive` conversion settings.
+- **Designated architecture review: not yet run.** It could not reach its
+  service from the drafting environment. It remains qualification step 1 in
+  the spec and is required before the maintainer accepts this ADR.
 
 ## Local Links
 
