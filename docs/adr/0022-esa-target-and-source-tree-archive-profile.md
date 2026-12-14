@@ -183,7 +183,8 @@ RS9 cannot authenticate that release today:
     as a behaviour-preserving refactor, so the offline checker applies them
     identically (spec, D8);
   - an RS9-owned raw reader for the gzip framing and the 512-byte tar
-    headers, which Python's `tarfile` hides (spec, check 3).
+    headers, which Python's `tarfile` hides. It has its own inflation
+    budget over every byte it inflates (spec, check 3);
   - an intake driver: no current entry point runs a non-desktop profile
     without a destination file and a desktop shadow view (spec,
     "Qualification").
@@ -293,12 +294,14 @@ RS9 cannot authenticate that release today:
     after" authentication, which left their layer ambiguous. All seven
     checks now run in `evaluate_profile` after authentication, so generic
     refusals always come first.
-  - **The generic reader stops early.** It treats a malformed non-first
-    header as the end of the archive. It passes bad gzip trailers, second
-    gzip members, missing end markers, bad magic, special record types and
-    bad pax records. A malformation before a command member surfaces as
-    `COMMAND_PATH`. Raw-framing fixtures now sit after every command
-    member, and check 3 records this behaviour.
+  - **The generic reader stops early** (*corrected after the 95ffa70
+    review*). Probes showed it passing some malformed archives, sometimes
+    as a shortened member list. The general form of that claim was wrong.
+    On a short stream, gzip read-ahead reaches the trailer, so trailer
+    faults give `INVALID_ARCHIVE`. A terminal `L`, `K` or `x` record also
+    gives `INVALID_ARCHIVE`. What the generic core does depends on the
+    fixture, so the spec no longer makes general claims about it. It states
+    fixture constraints instead (see the 95ffa70 entry below).
   - **Order within check 4.** It was undefined, so an edited member could
     give `SOURCE_TREE_BLOB` or `SOURCE_TREE_ROOT_HASH`. The order is now:
     entry types, then the native root hash from the archive alone, then the
@@ -320,6 +323,49 @@ RS9 cannot authenticate that release today:
   - **Unconstrained fields.** The hand-edited-intent and selection-hash
     fixtures now name fields that authentication does not itself constrain,
     so they reach the profile.
+
+- **Designated re-review: run on 95ffa70.** The maintainer ran it on
+  2026-12-14 against the 18f6643..95ffa70 diff, with read-only in-memory
+  probes. Verdict:
+  - partly met: R7 (ordering, R10), R8 (R11), R5, R2 and D2-06 (R9, R10),
+    and R6 and R4 (R11, R12);
+  - sound: tree-path validation, the check 4 root-hash order, the
+    tag-derived version, the checksum-parser variants, post-seal tree
+    mutation, and generic refusals preceding profile checks.
+
+  It recommended revising before acceptance, with nothing blocking.
+
+  **Maintainer's ruling (2026-12-14) on how to close this round:**
+
+  1. Fix R9 properly. The raw reader gets an explicit inflation and ratio
+     budget over every inflated byte it consumes, defined against the
+     generic inspector's allowance without changing generic behaviour, plus
+     an oversized-zero-suffix fixture.
+  2. Fix R10 and R12:
+     - share the full checksum-agreement loop, including the `SHA256SUMS`
+       self-entry;
+     - specify the exact local-input sequence as authentication runs it;
+     - make the driver `authenticate_release` then `evaluate_profile`,
+       with check 6 inside the evaluator after checks 1 to 5.
+  3. For R11 and the table generally, stop predicting exact first-refusal
+     codes for unimplemented code. Each row states:
+     - the fault;
+     - the fixture constraints that make it reach the intended layer;
+     - the refusing layer and the refusal class (generic core or profile).
+
+     Exact codes are pinned against the implementation in its tests. A/O
+     parity is required where both callers reach the same shared rule.
+     General claims about how the generic inspector parses are removed, and
+     this ADR's audit summary is corrected.
+
+  Dispositions:
+
+  | Finding | Severity | Disposition |
+  |---|---|---|
+  | R9: whole-stream inflation by the raw reader had no explicit bound | major | Accepted, per ruling 1. Check 3 gains a bounded-inflation rule. The raw reader counts every inflated byte against a budget equal to the generic inspector's allowance, `min(archive_bytes + members × 1024, max(1, compressed_size) × ratio)`, computed from the same effective limits. It inflates in bounded chunks and refuses before buffering past the budget; generic behaviour is unchanged. Termination now also requires the stream to end at the first 10,240-byte record boundary after the marker, which `git archive` always meets. Fixtures: a large compressed zero suffix, and a budget overrun within the record boundary under narrowed limits. |
+  | R10: D8 checksum agreement and the local-input order differed from authentication | minor | Accepted, per ruling 2. D8 step 4 now runs the shared parser and the full agreement loop over every selected asset, including a `SHA256SUMS` self-entry. Step 3 now follows authentication's sequence: sources in sorted order with no aggregate check, then each asset in name order with an immediate aggregate check. Self-entry and competing-fault fixtures added. |
+  | R11: several fixture families were unreachable as stated; general parser claims were false | minor | Accepted, per ruling 3. The table now states each row's fault, fixture constraints, refusing layer and class, and checker result. Codes are pinned in the implementation's tests. The constraints are: ordinary members, late placement with a valid successor header, long streams, consistent selected sources, and different-commit archives that keep the commands. Profile-layer rows must assert that authentication accepts the fixture. Short-stream gzip faults and terminal `L`/`K`/`x` records are generic-core rows. The general parser claims are removed from check 3, and this ADR's audit summary is corrected. |
+  | R12: the driver ran configuration authority before the evaluator | minor | Accepted, per ruling 2. The driver is now `authenticate_release` then `evaluate_profile`. Check 6, including the existing digest check, runs inside the evaluator after checks 1 to 5. A fixture pairing a doctored intent with a check 3 fault is added. |
 
   The designated review has not yet seen these last amendments.
 
