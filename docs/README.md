@@ -28,6 +28,7 @@ Theme Forge LIVE1 is pending / not live. See the [candidate disposition](live1-c
 - [ADR 0004: Ingestion core and evidence profiles](adr/0004-ingestion-core-and-evidence-profiles.md) — Generic release capture, closed profiles, hardlink rejection, and in-process `ReleaseCapture`.
 - [ADR 0005: Publication state, planner, and receipts](adr/0005-publication-state-planner-and-receipts.md) — Pure planner, observation derivation, evidence gates, revision allocation, receipts, and nine retry MUST rules.
 - [ADR 0006: LIVE1 gates and bootstrap](adr/0006-live-publisher-gates-and-bootstrap-tenants.md) — Mandatory adapter gates, reviewed local verifier authority and exact-generation configuration.
+- [ADR 0022 (Accepted 2026-12-14): ESA target and source-tree archive profile](adr/0022-esa-target-and-source-tree-archive-profile.md) — RS9 decision D2; admits ESA for intake only under a closed empty-role profile. D6 to D9 are decided.
 
 ## Implemented specifications
 
@@ -42,6 +43,10 @@ Theme Forge LIVE1 is pending / not live. See the [candidate disposition](live1-c
 - [LIVE1 policy and receipt v1alpha2](specs/rs9-live1-policy-receipt-v1alpha2.md) — Explicit migration and live-read authority.
 - [Qualification record v1alpha1](specs/rs9-qualification-record-v1alpha1.md) — Executed local verifier boundary; imported verdicts grant no authority.
 - [Bootstrap tenant v1alpha1](specs/rs9-bootstrap-tenant-v1alpha1.md) — Reviewed exception for these four releases only.
+
+## Accepted, unimplemented specifications
+
+- [Source-tree archive v1alpha1](specs/rs9-source-tree-archive-v1alpha1.md) — Accepted contract (ADR 0022), not yet implemented or qualified: annotated tag, closed asset set, exact tagged-tree equality and fixed non-claims for ESA v0.1.0.
 
 ## Foundation qualification records
 
