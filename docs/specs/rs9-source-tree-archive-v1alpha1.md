@@ -158,9 +158,9 @@ The profile adds:
   members as ordinary files;
 - it merges the global `comment` into every member's `pax_headers`, so a
   naive per-member key check would refuse every honest archive;
-- it stops at the end-of-archive marker, and Python's `gzip` silently skips
-  trailing zero bytes after a member, so neither sees a second gzip member or
-  trailing data.
+- the generic composition (`gzip.GzipFile` feeding streaming `tarfile`)
+  does not enforce exactly one gzip member followed immediately by end of
+  file.
 
 **The profile does not rely on the generic inspector.** The generic
 inspector runs first, during authentication, with Python's streaming
@@ -217,7 +217,7 @@ honest archive.
 - **Complete tar termination.** The stream ends with the two zero blocks of
   the end-of-archive marker. They are followed only by zero bytes, and the
   decompressed stream ends exactly at the first 10,240-byte record boundary
-  at or after the marker. `git archive` pads its output to whole 10,240-byte
+  at or after the end of the complete two-block marker. `git archive` pads its output to whole 10,240-byte
   records; this was checked on several trees. A missing or partial marker is
   `SOURCE_TREE_HEADER`. A non-zero byte after the marker, or zero padding
   past that boundary, is `SOURCE_TREE_TRAILING`.
@@ -785,7 +785,8 @@ repurposed for another release.
    | Missing or partial end-of-archive marker; directory with non-zero size | Late placement for the directory; long stream | Profile, check 3 (headers) | Same |
    | Non-zero byte after the marker; zero padding past the record boundary | Long stream | Profile, check 3 (termination) | Same |
    | Second gzip member; bytes after the gzip trailer; bad CRC32; bad ISIZE | Long stream | Profile, check 3 (gzip framing) | Same |
-   | The same gzip faults on a short stream | Stream short enough that generic read-ahead reaches the trailer | Generic core (archive inspection) | Same shared inspector |
+   | Bad CRC32 or ISIZE; malformed non-zero data after the trailer | Short stream: generic read-ahead meets the fault | Generic core (archive inspection) | Same shared inspector |
+   | Valid concatenated gzip member (empty or with content); trailing zero bytes after the trailer | Short or long stream; precondition asserts authentication accepts the fixture | Profile, check 3 (gzip framing) | Same |
    | Pax faults: no `g` record; a second `g` record; extra global key; malformed or over-long record; duplicate key; `x` with a non-`path` key | Late placement (except "no `g` record"); every `x` or second `g` followed by a valid successor header; long stream | Profile, check 3 (pax) | Same |
    | Terminal `L`, `K` or `x` record with no successor header | Placed just before the end marker | Generic core (archive inspection) | Same shared inspector |
    | Record types `7`, `\0`, `S`, `L`, `K`; a `GNU.sparse.*` key | Ordinary-member path; late placement; `L`/`K` followed by a valid successor header; long stream | Profile, check 3 (record type) | Same |

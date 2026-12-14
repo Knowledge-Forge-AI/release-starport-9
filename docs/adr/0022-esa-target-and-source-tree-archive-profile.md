@@ -364,8 +364,21 @@ RS9 cannot authenticate that release today:
   |---|---|---|
   | R9: whole-stream inflation by the raw reader had no explicit bound | major | Accepted, per ruling 1. Check 3 gains a bounded-inflation rule. The raw reader counts every inflated byte against a budget equal to the generic inspector's allowance, `min(archive_bytes + members × 1024, max(1, compressed_size) × ratio)`, computed from the same effective limits. It inflates in bounded chunks and refuses before buffering past the budget; generic behaviour is unchanged. Termination now also requires the stream to end at the first 10,240-byte record boundary after the marker, which `git archive` always meets. Fixtures: a large compressed zero suffix, and a budget overrun within the record boundary under narrowed limits. |
   | R10: D8 checksum agreement and the local-input order differed from authentication | minor | Accepted, per ruling 2. D8 step 4 now runs the shared parser and the full agreement loop over every selected asset, including a `SHA256SUMS` self-entry. Step 3 now follows authentication's sequence: sources in sorted order with no aggregate check, then each asset in name order with an immediate aggregate check. Self-entry and competing-fault fixtures added. |
-  | R11: several fixture families were unreachable as stated; general parser claims were false | minor | Accepted, per ruling 3. The table now states each row's fault, fixture constraints, refusing layer and class, and checker result. Codes are pinned in the implementation's tests. The constraints are: ordinary members, late placement with a valid successor header, long streams, consistent selected sources, and different-commit archives that keep the commands. Profile-layer rows must assert that authentication accepts the fixture. Short-stream gzip faults and terminal `L`/`K`/`x` records are generic-core rows. The general parser claims are removed from check 3, and this ADR's audit summary is corrected. |
+  | R11: several fixture families were unreachable as stated; general parser claims were false | minor | Accepted, per ruling 3. The table now states each row's fault, fixture constraints, refusing layer and class, and checker result. Codes are pinned in the implementation's tests. The constraints are: ordinary members, late placement with a valid successor header, long streams, consistent selected sources, and different-commit archives that keep the commands. Profile-layer rows must assert that authentication accepts the fixture. Terminal `L`/`K`/`x` records are generic-core rows. Short-stream bad CRC32/ISIZE and malformed non-zero trailing data are generic-core rows. Valid concatenated gzip members and trailing zero bytes are profile rows on any stream length; this was corrected after the 14e3633 review (R13). The general parser claims are removed from check 3, and this ADR's audit summary is corrected. |
   | R12: the driver ran configuration authority before the evaluator | minor | Accepted, per ruling 2. The driver is now `authenticate_release` then `evaluate_profile`. Check 6, including the existing digest check, runs inside the evaluator after checks 1 to 5. A fixture pairing a doctored intent with a check 3 fault is added. |
+
+- **Designated re-review: run on 14e3633.** The maintainer ran it on
+  2026-12-14 against the 95ffa70..14e3633 diff. Verdict:
+  - met: R9, R10 and R12;
+  - closed at specification level: D2-06, R2, R5 and R7;
+  - partly met, solely because of R13: R11, R4, R6 and R8.
+
+  It recommended revising before acceptance, with one minor finding and
+  nothing blocking or major.
+
+  | Finding | Severity | Disposition |
+  |---|---|---|
+  | R13: short-stream gzip fixtures had the wrong refusing layer | minor | Accepted, applied as Codex amended it. The short-stream row is split. Bad CRC32 or ISIZE, and malformed non-zero data after the trailer, stay generic-core rows where read-ahead meets them. Valid concatenated gzip members and trailing zero bytes go to profile check 3, with the authentication-acceptance precondition, on any stream length. Check 3 now says the generic composition does not enforce exactly one gzip member followed immediately by end of file. The R11 row above is corrected. As Codex noted, the 10,240-byte boundary is now measured from the end of the complete two-block marker. |
 
   The designated review has not yet seen these last amendments.
 
