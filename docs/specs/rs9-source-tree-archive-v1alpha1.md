@@ -52,8 +52,9 @@ the version governs. Role sets are exact.
 
 Every check fails closed with a stable `SOURCE_TREE_*` code, or with the
 generic code named. Checks 1 to 3 run during or immediately after
-`authenticate_release`. Checks 4 to 7 run in `evaluate_profile` against the
-sealed capture.
+`authenticate_release`. Checks 4 to 7 run in `evaluate_profile`. Every check
+that reads asset bytes reads them from the verified snapshot described under
+"Byte re-binding" in check 3, never from the capture directory directly.
 
 ### 1. Release and annotated-tag chain
 
@@ -118,9 +119,11 @@ The profile adds:
   Any deviation is refused (`SOURCE_TREE_CHECKSUMS`). This is stricter than
   the generic grammar, which accepts several lines and ignores rows for
   unselected names.
-- **Byte preservation inside RS9.** RS9 holds the captured bytes read-only in
-  its confined capture directory and never rebuilds, recompresses or repacks
-  them. Whether RS9 *outputs* preserve them is decision D9.
+- **Byte preservation inside RS9.** RS9 never rebuilds, recompresses or
+  repacks the captured bytes. The capture directory is *confined*, not
+  immutable: its files are ordinary writable files, so confinement is not a
+  binding. Binding comes from the snapshot rule under "Byte re-binding" in
+  check 3. Whether RS9 *outputs* preserve the bytes is decision D9.
 
 ### 3. Raw tar-header inspection
 
@@ -160,32 +163,54 @@ The reader parses the gzip framing to end of file and walks the decompressed
 stream's 512-byte headers itself. It runs in the same pass that hashes the
 archive bytes (see "Byte re-binding" below).
 
-- **Exactly one gzip member, nothing after it.** The reader parses the
-  member header, inflates to the end of the deflate stream, checks the CRC32
-  and ISIZE trailer, and requires end of file immediately after the 8-byte
+The reader applies two separate policies: one to the **physical records**
+of the stream and one to the **logical members** they describe. `git archive`
+writes a `g` record (named `pax_global_header`, mode `0666`) before the root
+directory, so payload rules applied to physical records would refuse every
+honest archive.
+
+**Physical-record policy:**
+
+- **Exactly one gzip member, consumed in full.** The reader parses the member
+  header, inflates to the end of the deflate stream, checks the CRC32 and
+  ISIZE trailer, and requires end of file immediately after the 8-byte
   trailer (`SOURCE_TREE_GZIP`). Header name and mtime are recorded, not
   required; `gzip -n` writes neither.
-- **Nothing after the tar end-of-archive marker except zero bytes.**
-  Otherwise `SOURCE_TREE_TRAILING`.
-- **Every header is well formed.** The ustar magic and version are valid
-  and each header's checksum is correct (`SOURCE_TREE_HEADER`).
-- **Exactly one global pax header, as the first record, binding the
-  commit.** Its only key is `comment`, whose value equals the tagged commit
-  SHA. `git archive` writes exactly this when given a commit or tag (verified
-  for an annotated tag: the commit SHA, not the tag object). Absence, a
-  second `g` record, a `g` record anywhere else, or any other global key is
-  refused (`SOURCE_TREE_PAX`). Local `x` records may carry only `path` and
-  `linkpath` length extensions. Global and local keys are told apart by
-  their raw record type, never by `tarfile`'s merged view.
-- **Allowed record types:** `g` (first record only), `x`, regular files
-  (`0`) and directories (`5`). `\0`, `7`, `S`, `L`, `K`, symlinks (`2`) and
-  any `GNU.sparse.*` key are refused (`SOURCE_TREE_MEMBER_TYPE`). Symlinks are
-  refused even though the generic core accepts in-root symlinks.
+- **Every header is well formed.** The ustar magic and version are valid,
+  each header's checksum is correct, and numeric fields parse
+  (`SOURCE_TREE_HEADER`).
+- **Complete tar termination.** The stream ends with the two zero blocks of
+  the end-of-archive marker, followed only by zero bytes up to the end of the
+  decompressed stream. A missing or partial marker is `SOURCE_TREE_HEADER`;
+  any non-zero byte after it is `SOURCE_TREE_TRAILING`.
+- **Exactly one global `g` record, and it is the first record.** Its payload
+  is a well-formed pax record list (each `<length> <key>=<value>\n`, with the
+  declared length exact and the payload within a fixed bound). Its only key
+  is `comment`, whose value equals the tagged commit SHA. `git archive` writes
+  exactly this for a commit or a tag (verified for an annotated tag: the
+  commit SHA, not the tag object). Absence, a second `g` record, a `g` record
+  anywhere else, a malformed record or any other key is refused
+  (`SOURCE_TREE_PAX`). The `g` record's own name, mode, owner and mtime are
+  not subject to the logical-member rules.
+- **Local `x` records** apply only to the next header, which must be a file
+  or directory header. They are well formed and bounded as above, carry only
+  the `path` key, and are never followed by another `x` (`SOURCE_TREE_PAX`).
+- **No duplicate pax keys** within any record (`SOURCE_TREE_PAX`).
+- **Allowed record types:** `g`, `x`, `0` and `5`. `\0`, `7`, `S`, `L`, `K`,
+  symlinks (`2`), hard links (`1`) and any `GNU.sparse.*` key are refused
+  (`SOURCE_TREE_MEMBER_TYPE`). Symlinks are refused even though the generic
+  core accepts in-root symlinks.
+
+**Logical-member policy** (each `0` or `5` header, with any preceding `x`
+path applied; global and local keys are told apart by raw record type, never
+by `tarfile`'s merged view):
+
 - **Exact modes:** directories `0755`, regular files exactly `0644` or `0755`
   (`SOURCE_TREE_MODE`).
+- **Directories have size zero** (`SOURCE_TREE_HEADER`).
 - **The root is `<project.id>-<version>`.** For ESA that is `esa-0.1.0`. The
-  first member must be the root directory entry. Every other member lies
-  beneath it (`SOURCE_TREE_ROOT`).
+  first logical member must be the root directory entry. Every other member
+  lies beneath it (`SOURCE_TREE_ROOT`).
 - **No path component equal to `.git`** (`SOURCE_TREE_PROHIBITED`). Other
   exclusions, such as `.serena/` and `.claude/`, are enforced only indirectly:
   check 4 refuses anything not in the tagged tree. Keeping such directories
@@ -194,15 +219,23 @@ archive bytes (see "Byte re-binding" below).
 - **Owner, group and mtime are recorded, never required.** `git archive`
   writes uid and gid 0 and the commit time.
 
-**Byte re-binding.** Existing profiles detect a capture directory modified
-after authentication only through the payload manifest hash. That manifest
-leaves out the pax comment, gzip header, owner and mtime fields and trailing
-bytes, so header-only tampering after `authenticate_release` would go
-unseen. The profile therefore hashes the archive bytes in the same pass that
-runs the raw reader, and requires the hash to equal
-`capture.asset_metadata[name]["sha256"]` (`SOURCE_TREE_REBIND`). It may
-instead read the archive once into memory and verify the hash before
-parsing.
+**Byte re-binding.** `authenticate_release` does not re-hash archive files
+or evidence bytes when a profile later reads them, and existing profiles
+detect a modified capture directory only through the payload manifest hash.
+That manifest leaves out the compression, the pax comment, owner and mtime
+fields and trailing bytes. An archive replaced after authentication by a
+recompressed copy with identical members would therefore pass tree equality
+while the record still names the original digest.
+
+The profile therefore reads each asset it inspects (the archive and
+`SHA256SUMS`) **once** into a bounded in-memory snapshot, no larger than the
+selection's `asset_bytes` limit. It requires the snapshot's size and SHA-256
+to equal the sealed asset record (`capture.asset_metadata[name]`) before
+parsing, and every later check reads only that snapshot
+(`SOURCE_TREE_REBIND`). Because the hashed bytes are the parsed bytes,
+nothing can be replaced between hashing and inspection. The `SHA256SUMS`
+canonical-bytes check runs on its snapshot too: canonical syntax alone does
+not bind a re-read file to its authenticated digest.
 
 ### 4. Exact tree, blob and mode equality with the tagged commit
 
@@ -290,8 +323,14 @@ intent. The profile therefore adds:
   (and any adapter files present) with the version read from `VERSION`;
 - require deep equality between that result and the caller's intent,
   ignoring only `targets` and destination hashes (`SOURCE_TREE_INTENT`);
-- require the record's `selection_sha256` to equal the hash of
-  `selection_for_intent(renormalized)` (`SOURCE_TREE_SELECTION`).
+- require the record's `selection_sha256` to equal the hash of the
+  selection compiled from the re-normalized intent, including the explicitly
+  chosen `limits` (`SOURCE_TREE_SELECTION`).
+
+Parsing, validation and normalization run directly on the authenticated
+`.rs9/` bytes, through the same code paths as `rs9.contract validate` and
+`normalize`. The existing digest check in `require_configuration_authority`
+still runs, as an additional check, not as the semantic proof.
 
 `selection_for_intent` needs a profile branch. Its `source_paths` are exactly:
 
@@ -359,9 +398,14 @@ non-claims, such as that it is not natively qualified, are neither ingested
 nor contradicted. RS9 never executes ESA code under this profile, and no
 `[[checks]]` run.
 
-The result satisfies no adapter gate. In particular, it is not
-`release.authenticated` for any publisher until a destination exists and D7
-names a confirming role.
+**Authentication is not publication or confirmation.** A successful fresh
+capture and profile evaluation establish the authentication facts defined in
+this spec and nothing more. Under the existing gate derivation
+(`rs9.gates.derive_gates`), a fresh authenticated record yields
+`release.authenticated = pass`; this spec does not change that. That gate
+grants no publication or confirmation authority. Destination qualification
+(no destination exists for ESA) and D7 confirmation stay separate, later
+steps. Changing gate derivation would need its own architecture amendment.
 
 ## Exact `.rs9/` content for ESA v0.1.0
 
@@ -475,8 +519,12 @@ Notes for ESA:
 8. **Publish a non-draft, non-prerelease GitHub Release** on `v0.1.0` with
    exactly those two assets, with `target_commitish` the tagged commit or a
    branch name.
-9. **Do not tag until the maintainer has accepted this profile and it is
-   qualified.** Also settle D6 and D7 first, as ESA has stated.
+9. **Do not tag until the pre-publication gate has passed** (Stage A under
+   "Qualification" below). That gate is spec acceptance, implementation,
+   hermetic and offline-fixture qualification, and a clean offline-checker
+   run (D8) on ESA's candidate commit and archive. ESA has also said it will
+   wait for D6 and D7 to be decided. Live acceptance (Stage B) needs the
+   published release, so it necessarily comes after tagging.
 
 ESA needs **no** extra evidence assets: no provenance file, no detached notice
 and no SBOM.
@@ -499,8 +547,11 @@ choose the location. Recommended content:
   "release_id": null,
   "commit": null,
   "tag_object": null,
-  "archive_sha256": null,
-  "checksums_sha256": null
+  "assets": {
+    "esa-v0.1.0.tar.gz": {"github_asset_id": null, "size": null, "sha256": null},
+    "SHA256SUMS": {"github_asset_id": null, "size": null, "sha256": null}
+  },
+  "pin_state": "unpinned"
 }
 ```
 
@@ -509,17 +560,49 @@ choose the location. Recommended content:
   transferred repository with the same name can reproduce identical public Git
   objects. ADR 0002 says a digest authenticates content consistency, not the
   right publisher, so the name alone is not enough.
-- **The `null` pins** (including the `SHA256SUMS` digest) are filled only from
-  a reviewed first authentication of the published release. They are never
-  filled from ESA's say-so.
+- **Both assets are pinned by name, GitHub asset ID, size and SHA-256.**
+  Deleting and re-uploading identical bytes changes the asset ID without
+  changing the digest, so a digest-only pin would miss it.
+- **`pin_state` is `unpinned` or `pinned`.** While `unpinned`, the `null`
+  fields mean "not yet observed": intake may run, and its result is
+  information only. The values are filled only from a reviewed first
+  authentication of the published release, never from ESA's say-so. They
+  take effect when the role D7 names approves that exact record (Stage B
+  below); the entry then becomes `pinned`. In a `pinned` entry every field
+  is mandatory and a `null` is invalid.
+- **Replacing any pinned value needs its own attended approval** by the D7
+  role, naming the old and new values and the reason. Intake never updates a
+  pin.
+- **Source locks from the stale intake contract.** The authenticated-intake
+  spec on the stale local `main` requires an independently supplied source
+  lock rather than first-observation pinning. If that contract is adopted,
+  the two models must be reconciled before implementation; this spec uses
+  first observation plus attended approval.
 - **`prerelease` is a cross-check, not a second authority.** The tagged
   `.rs9/releases.toml` is the authority. If the roster value disagrees with
   it, intake is refused; neither value wins.
-- **After pinning, a changed value refuses later intakes.** This covers a moved
-  tag, a replaced tag object or a re-uploaded asset.
+- **After pinning, a changed value refuses later intakes.** This covers a
+  moved tag, a replaced tag object, a re-uploaded asset even with identical
+  bytes, and a substituted repository.
 - **Admission to the roster grants intake only.**
 
 ## Qualification before the profile is usable
+
+Qualification has two stages, so that it does not deadlock against ESA's
+release order:
+
+- **Stage A, pre-publication (steps 1 to 4 and the D8 offline check).**
+  Everything here runs without an ESA release. When Stage A passes, ESA may
+  tag and publish v0.1.0.
+- **Stage B, live acceptance (steps 5 and 6).** This runs against the
+  published release and ends with D7 approval. Only then is anything
+  confirmed and the roster pinned.
+
+If Stage B refuses the published v0.1.0, that release is not accepted. The
+tag is spent, and ESA publishes a corrected patch release instead of
+re-tagging. Running the D8 offline checker on the exact archive before upload
+is what makes that unlikely. A prerelease rehearsal (D8 option (b)) is an
+optional extra, not a precondition.
 
 1. **Specification review.** An independent architecture review of this spec
    and ADR 0022, then RS9 maintainer acceptance.
@@ -566,20 +649,24 @@ choose the location. Recommended content:
    | Selection hash not derived from the re-normalized intent | `SOURCE_TREE_SELECTION` |
    | Roster `repository_id` or `prerelease` disagrees with the capture or the tagged `.rs9/` | roster refusal |
    | Archive built with `core.autocrlf=true` | `SOURCE_TREE_BLOB` |
+   | Archive replaced after authentication by a recompressed copy with an unchanged member manifest | `SOURCE_TREE_REBIND` |
+   | `SHA256SUMS` replaced after authentication by different canonical bytes | `SOURCE_TREE_REBIND` |
+   | Asset deleted and re-uploaded with identical bytes after pinning | roster refusal (asset ID) |
+   | Partial end-of-archive marker; malformed or over-long pax record; duplicate pax key; `x` record carrying a non-`path` key; directory with non-zero size | `SOURCE_TREE_HEADER` / `SOURCE_TREE_PAX` |
+   | Canonical archive's `g` record (mode `0666`) | pass (exempt from logical-member rules) |
 
 4. **Offline captured-fixture authentication.** A recorded capture directory
    (`api/*.json` and `assets/`) for a synthetic release passes
    `authenticate_release` and `evaluate_profile`. Mutating each sealed file is
    detected.
-5. **Live read-only rehearsal** against a real ESA release: the prerelease
-   rehearsal (D8) if it is chosen, otherwise the real v0.1.0 only after it is
-   published.
+5. **Live read-only authentication** of the published v0.1.0, after any
+   optional prerelease rehearsal (D8), with a fresh capture.
 6. **Approval of the exact resulting record and profile-result hashes** by the
    role D7 names, under the attended-approval rule of the
    [qualification record](rs9-qualification-record-v1alpha1.md).
 
 The profile is "usable" for ESA only after steps 1 to 6. Before that, any
-RS9 output about ESA is information, not authentication.
+RS9 output about ESA is information, not confirmation.
 
 ## Open RS9 decisions this does not settle
 
@@ -630,14 +717,23 @@ receipts. Neither is reopened here.
 
 - **Option (a): an offline checker** with this signature:
 
-  `rs9 source-tree-archive check PROJECT --archive FILE --checksums FILE --git-dir DIR --tag TAG`
+  `rs9 source-tree-archive check --archive FILE --checksums FILE --git-dir DIR (--candidate COMMIT --tag-name TAG | --tag TAG)`
 
-  It runs the `SHA256SUMS` byte check from check 2 and checks 3 to 7 against
-  a local Git repository. The closed GitHub asset set and the GitHub `digest`
-  agreement need the published release and cannot be checked offline. It
-  reads the local repository (`git ls-tree -r`, the tag object) and makes no
-  network calls. Its output is labelled
-  non-authoritative. It lets ESA catch mode, attribute and checksum mistakes
+  - **`--candidate` mode, before tagging.** It checks the archive against a
+    commit, with the tag name used only for the notes path and asset names.
+    No tag checks are performed, because no tag exists yet.
+  - **`--tag` mode, after tagging.** It also runs check 1's local part: the
+    name resolves to exactly one annotated tag object, which points directly
+    at the commit.
+  - **What it runs:** the `SHA256SUMS` canonical-bytes check from check 2,
+    then checks 3 to 7, with the commit's tree read by
+    `git ls-tree -r -t -z --full-tree <commit>`. `-t` is required, because
+    without it the directory entries that check 4 compares are missing.
+  - **What it does not run:** the GitHub asset inventory, the uploaded state
+    and the GitHub `digest` agreement from check 2, and the sealing of API
+    data from check 1. Its output lists these as "not performed".
+
+  It makes no network calls. Its output is labelled non-authoritative. It lets ESA catch mode, attribute and checksum mistakes
   before burning the tag.
 - **Option (b): a public prerelease rehearsal.** ESA publishes a public
   prerelease such as `v0.1.0-rc.1` with `prerelease = "allow"` in that tag's

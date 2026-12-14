@@ -151,9 +151,16 @@ RS9 cannot authenticate that release today:
 
 ## Consequences
 
-- **ESA's two-asset B0 release becomes authenticable,** once the profile is
-  implemented, reviewed and qualified. No ESA receipt, CI verdict or producer
-  attestation becomes an RS9 input.
+- **ESA's two-asset B0 release becomes authenticable** in two stages. A
+  pre-publication stage (review, implementation, hermetic and offline
+  qualification, and an offline check of ESA's candidate) lets ESA tag and
+  publish. Live authentication of the published release and D7 approval
+  follow. No ESA receipt, CI verdict or producer attestation becomes an RS9
+  input.
+- **Authentication is not confirmation.** Under the existing gate
+  derivation, a fresh authenticated record yields
+  `release.authenticated = pass`. That grants no publication or confirmation
+  authority; destination qualification and D7 confirmation stay separate.
 - **RS9 gains a strong source-equality proof for one tenant:** every archive
   byte and mode is tied to the tagged tree. RS9 makes no claim about native
   qualification, runtime behaviour, signatures or legal sufficiency. The
@@ -162,9 +169,12 @@ RS9 cannot authenticate that release today:
   the release notes path, `tar.umask=0022`, archiving from the tag, no
   `export-ignore`/`export-subst`/EOL attributes, Git index modes, and the exact
   `SHA256SUMS` bytes. The spec lists them in full under "What ESA must do".
-- **The generic core needs two additive changes:**
+- **The generic core needs these additive changes:**
   - seal `api/tags.json` and `api/ref.json` at authentication, as it already
     seals the tree and the release metadata;
+  - a bounded in-memory snapshot of each inspected asset, verified against
+    the sealed asset size and SHA-256 before parsing, because the capture
+    directory is confined but not immutable (spec, check 3);
   - an RS9-owned raw reader for the gzip framing and the 512-byte tar
     headers, which Python's `tarfile` hides (spec, check 3).
   - an intake driver: no current entry point runs a non-desktop profile
@@ -206,17 +216,34 @@ RS9 cannot authenticate that release today:
 
 ## Review status
 
-- **Fresh-context adversarial review: done.** A reviewer that did not write
-  these drafts checked them against the RS9 code and ran `git archive`,
+- **Fresh-context adversarial review: done, before the designated review.**
+  A reviewer that did not write these drafts checked them against the RS9 code and ran `git archive`,
   `gzip` and `tarfile` experiments. It raised fifteen findings, all accepted.
   The amendments are the re-derived configuration authority, the raw gzip and
   tar reader, byte re-binding, native root-hash recomputation, the
   `repository_id` and `SHA256SUMS` pins, the adapter-file allowance, the
   intake driver, the corrected source discrepancies and the pinned
   `git archive` conversion settings.
-- **Designated architecture review: not yet run.** It could not reach its
-  service from the drafting environment. It remains qualification step 1 in
-  the spec and is required before the maintainer accepts this ADR.
+- **Designated architecture review: run on the 915400e drafts.** The
+  maintainer ran it on 2026-12-14, outside the drafting environment. It
+  reviewed the original drafts, not the fresh-context amendments, and
+  recommended revising before acceptance. Its nine findings and their
+  dispositions:
+
+  | Finding | Severity | Status at the fresh-context amendments | Disposition |
+  |---|---|---|---|
+  | D2-01: inspection not bound to authenticated bytes | blocking | Partly fixed (archive re-hash only) | Accepted. A bounded snapshot of the archive and `SHA256SUMS`, with size and SHA-256 verified before parsing. "Read-only" corrected to "confined, not immutable". Recompression and checksum-replacement tests added. |
+  | D2-02: config authority helper is not a semantic proof | major | Fixed (re-normalization and selection equality) | Accepted. Selection equality now names the explicit `limits`, parsing runs on the authenticated bytes, and the digest helper stays as an extra check. |
+  | D2-03: pins miss re-uploads and repository substitution | major | Partly fixed (`repository_id` and the `SHA256SUMS` digest) | Accepted. Both assets pinned by name, asset ID, size and SHA-256, with explicit `unpinned`/`pinned` states, approval for replacement, an identical-byte re-upload test, and a note on the stale source-lock model. |
+  | D2-04: physical headers and logical members need separate rules | major | Partly fixed (raw reader) | Accepted. Separate physical-record and logical-member policies; the `g` record is exempt from payload rules; pax length, size and duplicate-key rules; zero-size directories; complete termination. |
+  | D2-05: qualification and tagging deadlock | blocking | New | Accepted. Stage A (pre-publication) gates tagging; Stage B (live authentication and D7 approval) follows publication; a refused release is replaced by a patch release. |
+  | D2-06: offline checker cannot run its stated checks | major | Partly fixed (remote parts excluded) | Accepted. Separate `--candidate` and `--tag` modes, `git ls-tree -r -t -z --full-tree`, and remote checks listed as not performed. |
+  | D2-07: authentication conflated with confirmation | major | New | Accepted. The spec now states that `release.authenticated` passes from the authenticated record under existing gates, and grants no publication or confirmation authority. |
+  | D2-08: ADR 0004 lists two profiles | minor | Fixed | No further change. |
+  | D2-09: empty evidence is not accepted today | minor | Fixed | No further change. |
+
+  The designated review has not yet seen these amendments. A re-review of
+  the amended drafts is the remaining part of qualification step 1.
 
 ## Local Links
 
