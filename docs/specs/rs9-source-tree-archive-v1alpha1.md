@@ -6,7 +6,8 @@ publication, qualification or confirmation authority. See
 [ADR 0022](../adr/0022-esa-target-and-source-tree-archive-profile.md).
 
 Profile identifier: `source-tree-archive.v1alpha1`. First and only target in
-scope: ESA v0.1.0.
+scope: ESA v0.1.0. A prerelease rehearsal or a replacement release is outside
+this admission and needs its own admission decision (see "Qualification").
 
 ## Purpose
 
@@ -160,8 +161,9 @@ The profile adds:
   trailing data.
 
 The reader parses the gzip framing to end of file and walks the decompressed
-stream's 512-byte headers itself. It runs in the same pass that hashes the
-archive bytes (see "Byte re-binding" below).
+stream's 512-byte headers itself. It reads only the verified snapshot (see
+"Byte re-binding" below), and starts only after that snapshot's digest has
+been compared in full.
 
 The reader applies two separate policies: one to the **physical records**
 of the stream and one to the **logical members** they describe. `git archive`
@@ -227,13 +229,24 @@ fields and trailing bytes. An archive replaced after authentication by a
 recompressed copy with identical members would therefore pass tree equality
 while the record still names the original digest.
 
-The profile therefore reads each asset it inspects (the archive and
-`SHA256SUMS`) **once** into a bounded in-memory snapshot, no larger than the
-selection's `asset_bytes` limit. It requires the snapshot's size and SHA-256
-to equal the sealed asset record (`capture.asset_metadata[name]`) before
-parsing, and every later check reads only that snapshot
-(`SOURCE_TREE_REBIND`). Because the hashed bytes are the parsed bytes,
-nothing can be replaced between hashing and inspection. The `SHA256SUMS`
+**Where the expected values come from.** `capture.asset_metadata` is an
+ordinary dictionary outside the seal: `authenticated_record_hash` checks
+`capture.record` and the source bytes, not `asset_metadata`, so editing that
+dictionary leaves the seal intact. The expected values therefore come only
+from the sealed record. The profile calls `authenticated_record_hash(capture)`
+and then takes the unique row in `capture.record["assets"]` whose `name`
+matches. Zero or several matching rows are refused (`SOURCE_TREE_REBIND`).
+That row supplies `github_asset_id`, `size` and `sha256`; `asset_metadata` is
+never used as a reference.
+
+**Order, fixed:** bounded snapshot → complete size and SHA-256 comparison
+with the sealed row → inspection. The profile reads each asset it inspects
+(the archive and `SHA256SUMS`) **once** into a bounded in-memory snapshot, no
+larger than the selection's `asset_bytes` limit. A snapshot that exceeds the
+limit, or whose size or digest differs from the sealed row, is refused before
+any parsing (`SOURCE_TREE_REBIND`). Every later check reads only that
+snapshot, so the hashed bytes are the parsed bytes and nothing can be
+replaced between hashing and inspection. The `SHA256SUMS`
 canonical-bytes check runs on its snapshot too: canonical syntax alone does
 not bind a re-read file to its authenticated digest.
 
@@ -598,11 +611,17 @@ release order:
   published release and ends with D7 approval. Only then is anything
   confirmed and the roster pinned.
 
-If Stage B refuses the published v0.1.0, that release is not accepted. The
-tag is spent, and ESA publishes a corrected patch release instead of
-re-tagging. Running the D8 offline checker on the exact archive before upload
-is what makes that unlikely. A prerelease rehearsal (D8 option (b)) is an
-optional extra, not a precondition.
+If Stage B refuses the published v0.1.0, that release is not accepted and
+its tag is spent. Running the D8 offline checker on the exact archive before
+upload is what makes this unlikely. **Neither a replacement release nor a
+prerelease rehearsal is covered by this admission.** The roster entry fixes
+tag `v0.1.0`, its asset names and `prerelease = "reject"`, and step 5 names
+v0.1.0. Either path therefore needs a further admission decision before
+ESA publishes it, with its own roster entry (tag, version, asset names,
+prerelease policy and pins), and step 5 then names that release. Qualification
+of this profile cannot complete through either path under the present
+admission. The refused v0.1.0 entry keeps its evidence and is never
+repurposed for another release.
 
 1. **Specification review.** An independent architecture review of this spec
    and ADR 0022, then RS9 maintainer acceptance.
@@ -624,7 +643,19 @@ optional extra, not a precondition.
    - the raw gzip and tar header reader (check 3);
    - the profile evaluator.
 3. **Hermetic tests from synthetic Git repositories built at test time** (no
-   network). Every row in this table must refuse with its stated code:
+   network), at two levels:
+   - **Evaluator-level tests** call the profile directly on a crafted,
+     sealed capture. Every row in the table below must refuse there with its
+     stated `SOURCE_TREE_*` code.
+   - **Pipeline-level tests** run the whole intake driver. Some rows are
+     refused earlier by the generic core, and that earlier refusal is the
+     expected result, not an error to translate. A declared command that is
+     not executable is refused by archive inspection with `COMMAND_PATH`. A
+     missing `VERSION`, notes or license file is refused when the source
+     paths are captured, with `MISSING_EVIDENCE`. Each pipeline test names
+     the generic code it expects. Generic error codes are not remapped.
+
+   The table gives the evaluator-level codes:
 
    | Case | Expected |
    |---|---|
@@ -651,6 +682,8 @@ optional extra, not a precondition.
    | Archive built with `core.autocrlf=true` | `SOURCE_TREE_BLOB` |
    | Archive replaced after authentication by a recompressed copy with an unchanged member manifest | `SOURCE_TREE_REBIND` |
    | `SHA256SUMS` replaced after authentication by different canonical bytes | `SOURCE_TREE_REBIND` |
+   | `asset_metadata` edited to match a recompressed archive (sealed record unchanged) | `SOURCE_TREE_REBIND` |
+   | Offline checker: canonical `SHA256SUMS` line with a wrong digest | refused by the checker |
    | Asset deleted and re-uploaded with identical bytes after pinning | roster refusal (asset ID) |
    | Partial end-of-archive marker; malformed or over-long pax record; duplicate pax key; `x` record carrying a non-`path` key; directory with non-zero size | `SOURCE_TREE_HEADER` / `SOURCE_TREE_PAX` |
    | Canonical archive's `g` record (mode `0666`) | pass (exempt from logical-member rules) |
@@ -725,13 +758,33 @@ receipts. Neither is reopened here.
   - **`--tag` mode, after tagging.** It also runs check 1's local part: the
     name resolves to exactly one annotated tag object, which points directly
     at the commit.
-  - **What it runs:** the `SHA256SUMS` canonical-bytes check from check 2,
-    then checks 3 to 7, with the commit's tree read by
-    `git ls-tree -r -t -z --full-tree <commit>`. `-t` is required, because
-    without it the directory entries that check 4 compares are missing.
+  - **What it runs, in order.** It does not fabricate a release capture to
+    reuse the evaluator. It calls the same rule functions the evaluator
+    calls, with local inputs:
+    1. Snapshot both local files under the chosen limits.
+    2. Require canonical `SHA256SUMS` bytes **and** equality between their
+       digest and the measured SHA-256 of the archive snapshot. Canonical
+       syntax with a wrong digest is refused.
+    3. Resolve the commit (`--candidate`, or the tag's target in `--tag`
+       mode) and read its tree with `git ls-tree -r -t -z --full-tree
+       <commit>`. `-t` is required, because without it the directory entries
+       that check 4 compares are missing. Recompute the root tree hash from
+       this listing and require it to equal the commit's tree.
+    4. Apply the check 3 physical and logical rules, with the global pax
+       `comment` compared to the resolved commit, then the check 4 tree
+       equality and the check 5 layout rules against that commit.
+    5. Read the `.rs9/` blobs from the commit, validate and normalize them,
+       and compile the selection with the explicit `limits`. Require the tag
+       name to equal the normalized release tag, and the asset names to equal
+       the two local file names.
   - **What it does not run:** the GitHub asset inventory, the uploaded state
-    and the GitHub `digest` agreement from check 2, and the sealing of API
-    data from check 1. Its output lists these as "not performed".
+    and the GitHub `digest` agreement from check 2; the sealing of API data
+    from check 1; and every comparison with a sealed release record, its
+    `selection_sha256` or a caller-supplied intent from checks 3 and 6. Its
+    output lists these as "not performed".
+  - **Shared logic.** The checker and the evaluator share one implementation
+    of each rule. Only the source of inputs differs: local files and a local
+    commit here, the verified snapshot and sealed capture there.
 
   It makes no network calls. Its output is labelled non-authoritative. It lets ESA catch mode, attribute and checksum mistakes
   before burning the tag.
@@ -739,7 +792,8 @@ receipts. Neither is reopened here.
   prerelease such as `v0.1.0-rc.1` with `prerelease = "allow"` in that tag's
   `.rs9/releases.toml`, its own `VERSION`, notes, root `esa-0.1.0-rc.1/` and
   asset name. It is end-to-end but public, and it needs a second release
-  commit.
+  commit. It also needs its own admission decision and roster entry before
+  ESA publishes it, because ESA's admission covers v0.1.0 only.
 - **Option (c): both.**
 - **Recommendation: option (c), with option (a) mandatory.** Ship the offline
   checker as part of this profile's implementation. Treat the rehearsal as

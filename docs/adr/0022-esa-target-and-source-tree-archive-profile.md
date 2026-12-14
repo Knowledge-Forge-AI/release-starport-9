@@ -83,7 +83,9 @@ RS9 cannot authenticate that release today:
    - target identifier `esa`;
    - repository `Knowledge-Forge-AI/ephemeral-snowflake-artificer`, which ESA
      must confirm;
-   - release `v0.1.0`.
+   - release `v0.1.0` only. A prerelease rehearsal or a replacement
+     release needs its own admission decision and roster entry before ESA
+     publishes it.
 
    Admission covers intake only: capture, byte authentication, profile
    evaluation and an audit record. **ESA's `.rs9/` declares no adapter files.
@@ -173,7 +175,8 @@ RS9 cannot authenticate that release today:
   - seal `api/tags.json` and `api/ref.json` at authentication, as it already
     seals the tree and the release metadata;
   - a bounded in-memory snapshot of each inspected asset, verified against
-    the sealed asset size and SHA-256 before parsing, because the capture
+    the size and SHA-256 in the sealed record row before parsing, never
+    against the unsealed `asset_metadata` dictionary, because the capture
     directory is confined but not immutable (spec, check 3);
   - an RS9-owned raw reader for the gzip framing and the 512-byte tar
     headers, which Python's `tarfile` hides (spec, check 3).
@@ -236,14 +239,26 @@ RS9 cannot authenticate that release today:
   | D2-02: config authority helper is not a semantic proof | major | Fixed (re-normalization and selection equality) | Accepted. Selection equality now names the explicit `limits`, parsing runs on the authenticated bytes, and the digest helper stays as an extra check. |
   | D2-03: pins miss re-uploads and repository substitution | major | Partly fixed (`repository_id` and the `SHA256SUMS` digest) | Accepted. Both assets pinned by name, asset ID, size and SHA-256, with explicit `unpinned`/`pinned` states, approval for replacement, an identical-byte re-upload test, and a note on the stale source-lock model. |
   | D2-04: physical headers and logical members need separate rules | major | Partly fixed (raw reader) | Accepted. Separate physical-record and logical-member policies; the `g` record is exempt from payload rules; pax length, size and duplicate-key rules; zero-size directories; complete termination. |
-  | D2-05: qualification and tagging deadlock | blocking | New | Accepted. Stage A (pre-publication) gates tagging; Stage B (live authentication and D7 approval) follows publication; a refused release is replaced by a patch release. |
+  | D2-05: qualification and tagging deadlock | blocking | New | Accepted. Stage A (pre-publication) gates tagging; Stage B (live authentication and D7 approval) follows publication; a refused release is spent. (Its replacement, first written as a patch release under this admission, was narrowed by R3 below.) |
   | D2-06: offline checker cannot run its stated checks | major | Partly fixed (remote parts excluded) | Accepted. Separate `--candidate` and `--tag` modes, `git ls-tree -r -t -z --full-tree`, and remote checks listed as not performed. |
   | D2-07: authentication conflated with confirmation | major | New | Accepted. The spec now states that `release.authenticated` passes from the authenticated record under existing gates, and grants no publication or confirmation authority. |
   | D2-08: ADR 0004 lists two profiles | minor | Fixed | No further change. |
   | D2-09: empty evidence is not accepted today | minor | Fixed | No further change. |
 
-  The designated review has not yet seen these amendments. A re-review of
-  the amended drafts is the remaining part of qualification step 1.
+- **Designated re-review: run on b7ea94d.** The maintainer re-ran the
+  designated review on 2026-12-14. It found D2-02, D2-03, D2-04, D2-05, D2-07,
+  D2-08 and D2-09 met, D2-01 and D2-06 partly met, and four new findings. It
+  recommended revising before acceptance; none of the new findings is
+  blocking. Dispositions:
+
+  | Finding | Severity | Disposition |
+  |---|---|---|
+  | R1 (completes D2-01): the snapshot's expected digest comes from the unsealed `asset_metadata` | major | Accepted. Expected values come only from the unique matching row of the sealed `capture.record["assets"]`, after `authenticated_record_hash`. The order is fixed as snapshot → full digest comparison → inspection. Test added for an edited `asset_metadata` with a recompressed archive. |
+  | R2 (completes D2-06): the offline checker could pass a wrong checksum and had no executable definition | major | Accepted. The checker now has an explicit five-step algorithm, including checksum-to-archive digest equality, local normalization with explicit limits and a tag-name check. Comparisons with a sealed record and with a caller's intent are listed as not performed. No capture is fabricated; rule logic is shared. A canonical-but-wrong checksum test is added. |
+  | R3: rehearsal and patch-release recovery are outside the admission | major | Accepted, using the reviewer's second option. Both paths need a further admission decision and their own roster entry before publication. Qualification cannot complete through them under the present admission, and the v0.1.0 entry is never repurposed. |
+  | R4: required test codes contradict the pipeline order | minor | Accepted. Tests are split into evaluator-level tests (`SOURCE_TREE_*` codes) and pipeline-level tests, which expect the generic core's earlier refusals (`COMMAND_PATH`, `MISSING_EVIDENCE`). Generic codes are not remapped. |
+
+  The designated review has not yet seen these last amendments.
 
 ## Local Links
 
