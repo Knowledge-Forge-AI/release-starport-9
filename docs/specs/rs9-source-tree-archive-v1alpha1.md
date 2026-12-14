@@ -52,10 +52,12 @@ the version governs. Role sets are exact.
 ## Native checks
 
 Every check fails closed with a stable `SOURCE_TREE_*` code, or with the
-generic code named. Checks 1 to 3 run during or immediately after
-`authenticate_release`. Checks 4 to 7 run in `evaluate_profile`. Every check
-that reads asset bytes reads them from the verified snapshot described under
-"Byte re-binding" in check 3, never from the capture directory directly.
+generic code named. All seven checks run in `evaluate_profile`, in numerical
+order, after `authenticate_release` has returned a sealed capture. The generic
+core's own refusals therefore always come first; the qualification table
+lists them where a case reaches them. Every check that reads asset bytes
+reads them from the verified snapshot described under "Byte re-binding" in
+check 3, never from the capture directory directly.
 
 ### 1. Release and annotated-tag chain
 
@@ -160,6 +162,23 @@ The profile adds:
   trailing zero bytes after a member, so neither sees a second gzip member or
   trailing data.
 
+The generic inspector runs first, during authentication, and its streaming
+`tarfile` reader shapes which code a malformed archive gets. Probes against
+the current `rs9.archives.inspect_archive` showed:
+
+- a malformed *first* header gives `INVALID_ARCHIVE`;
+- a malformed *later* header is treated as the end of the archive, so the
+  inspector passes a shortened member list. If a declared command member
+  lies after it, the inspector refuses with `COMMAND_PATH` instead;
+- it never reaches the gzip trailer, so a bad CRC32 or ISIZE, a second gzip
+  member and trailing bytes all pass it;
+- a missing or partial end-of-archive marker, bad ustar magic, record types
+  `7`, `\0`, `S` and `L`, malformed or duplicate pax keys, and directories with
+  a non-zero size all pass it.
+
+Those cases are first refused by this profile's raw reader. It does not rely
+on the generic inspector for any of them.
+
 The reader parses the gzip framing to end of file and walks the decompressed
 stream's 512-byte headers itself. It reads only the verified snapshot (see
 "Byte re-binding" below), and starts only after that snapshot's digest has
@@ -254,7 +273,21 @@ not bind a re-read file to its authenticated digest.
 
 The profile uses the sealed tree from `rs9.release_core.authenticated_tree`.
 Let *T* be the recursive tree entries and *A* the archive members with the
-root prefix and its `/` removed (the root entry itself excluded). Then:
+root prefix and its `/` removed (the root entry itself excluded).
+
+**Order within check 4,** which decides the code a case gets:
+
+1. the entry-type rule on *T* (`SOURCE_TREE_ENTRY_TYPE`);
+2. the native root-tree-hash recomputation from *A* alone
+   (`SOURCE_TREE_ROOT_HASH`);
+3. the cross-check of *A* against *T*'s entries (`SOURCE_TREE_SET`,
+   `SOURCE_TREE_BLOB`).
+
+An edited, added or removed archive member is therefore refused by step 2.
+Step 3 refuses only when the archive is genuine but GitHub's tree entries
+disagree with it.
+
+The rules:
 
 - **Each tree entry type has one archive form:**
 
@@ -270,9 +303,9 @@ root prefix and its `/` removed (the root entry itself excluded). Then:
 - **Every regular file's blob ID matches.** For each regular file, the SHA-1
   of `blob <size>\0<bytes>`, computed from the archive bytes in the visitor
   pass, equals the tree entry's `sha` (`SOURCE_TREE_BLOB`).
-- **The root tree hash is recomputed natively.** Once the path sets are
-  equal, the archive holds every path, mode and blob ID. The profile
-  rebuilds the Git tree objects (`<mode> <name>\0<20-byte id>`, Git's
+- **The root tree hash is recomputed natively.** The archive members alone
+  give every path, mode (`0644` as `100644`, `0755` as `100755`, directories
+  as `40000`) and blob ID. The profile rebuilds the Git tree objects (`<mode> <name>\0<20-byte id>`, Git's
   ordering, `40000` for trees) and requires the root hash to equal the sealed
   record's `tag.tree` (`SOURCE_TREE_ROOT_HASH`). This proves equality with
   the tagged commit's tree without trusting the entries GitHub's tree API
@@ -333,7 +366,9 @@ carrying the right digests passes, and the selection is derived from that
 intent. The profile therefore adds:
 
 - re-normalize the captured `.rs9/project.toml` and `.rs9/releases.toml`
-  (and any adapter files present) with the version read from `VERSION`;
+  (and any adapter files present) with the version derived from the
+  selected tag through the `tag` template. Check 5 has already required
+  `VERSION` to equal that version;
 - require deep equality between that result and the caller's intent,
   ignoring only `targets` and destination hashes (`SOURCE_TREE_INTENT`);
 - require the record's `selection_sha256` to equal the hash of the
@@ -643,62 +678,95 @@ repurposed for another release.
    - the raw gzip and tar header reader (check 3);
    - the profile evaluator.
 3. **Hermetic tests from synthetic Git repositories built at test time** (no
-   network). Each case names the layer it runs at, and is required to refuse
-   with its code **at that layer only**:
+   network). Each case is one fixture. Unless the row says otherwise, the
+   fixture is built before authentication, and its release digests and
+   `SHA256SUMS` are recomputed for the mutated bytes, so the generic core
+   sees a self-consistent release. Three columns give the expected result:
+   - **Pipeline:** the first refusal when a recorded capture directory goes
+     through `authenticate_release` (layer A, generic core) and then
+     `evaluate_profile` (layer E, this profile). Layer A always runs first.
+   - **Checker:** the D8 offline checker on the same commit and files.
+     "n/a" means the case needs data the checker does not have.
+   - **R:** roster-layer cases, run through the intake driver with roster
+     state.
 
-   - **U, shared-rule unit:** a rule function called directly on crafted
-     inputs. Crafted sealed captures may be used here, but a unit test never
-     counts as a successful real authentication.
-   - **A, authentication pipeline:** the intake driver up to and including
-     checks 1 to 3, which run with `authenticate_release`.
-   - **E, profile evaluator:** checks 4 to 7 in `evaluate_profile`, on a
-     capture produced by layer A.
-   - **R, roster and intake:** the driver with roster state (pins,
-     `pin_state`, the `prerelease` cross-check).
-   - **O, offline checker:** the D8 command on local files and a local Git
-     repository.
+   Every profile rule also has **shared-rule unit tests** on crafted
+   inputs. Those cover rules that no self-consistent fixture reaches through
+   the pipeline, such as `SOURCE_TREE_VERSION` and `SOURCE_TREE_NOTES` for a
+   missing file, which authentication refuses first. A crafted sealed
+   capture used in a unit test never counts as a successful real
+   authentication.
 
-   Where the generic core refuses a case earlier than the profile would, that
-   earlier refusal is the expected result at layer A. Generic error codes are
-   not remapped. In particular, a declared command that is not executable is
-   refused by archive inspection with `COMMAND_PATH`. A missing `VERSION`,
-   notes or license file is refused at capture with `MISSING_EVIDENCE`.
+   **Raw-framing fixtures** (the rows that expect a `SOURCE_TREE_HEADER`,
+   `SOURCE_TREE_PAX`, `SOURCE_TREE_MEMBER_TYPE`, `SOURCE_TREE_TRAILING` or
+   `SOURCE_TREE_GZIP` code) place the malformed record **after every declared
+   command member**, just before the end-of-archive marker. As check 3
+   records, the generic reader treats a malformed later header as the end
+   of the archive. A malformation before a command member would therefore
+   surface as `COMMAND_PATH` instead.
 
-   | Case | Layer | Expected |
+   **Parity:** where the Pipeline and Checker columns give the same code,
+   both must come from the same shared function.
+
+   | Case (fixture; mutation timing) | Pipeline | Checker |
    |---|---|---|
-   | Canonical archive, `tar.umask=0022` | A, E, O | pass |
-   | Canonical archive's `g` record (mode `0666`) | U, A | pass (exempt from logical-member rules) |
-   | Default umask (`0664`/`0775`) | A, O | `SOURCE_TREE_MODE` |
-   | Lightweight tag; nested annotated tag | A; O in `--tag` mode | `SOURCE_TREE_TAG` |
-   | Third release asset | A | `SOURCE_TREE_ASSET_SET` |
-   | `SHA256SUMS` with `*`, `./`, CRLF, a second line, uppercase hex, or no final LF | A, O | `SOURCE_TREE_CHECKSUMS` (or the generic `CHECKSUM_FORMAT`) |
-   | Canonical `SHA256SUMS` line with a wrong digest | A (`CHECKSUM_MISMATCH`), O | refused |
-   | Archive from a different commit | A, O | `SOURCE_TREE_PAX` |
-   | Edited, added or missing member | E, O | `SOURCE_TREE_BLOB` / `SOURCE_TREE_SET` |
-   | `export-subst` or `export-ignore` in the tree; archive built with `core.autocrlf=true` | E, O | `SOURCE_TREE_BLOB` / `SOURCE_TREE_SET` |
-   | Symlink or submodule in the tree | A, E, O | `SOURCE_TREE_MEMBER_TYPE` / `SOURCE_TREE_ENTRY_TYPE` |
-   | Extra executable | E, O | `SOURCE_TREE_EXECUTABLES` |
-   | Declared command not executable | A, O | `COMMAND_PATH` |
-   | `VERSION` content mismatch | E, O | `SOURCE_TREE_VERSION` |
-   | `VERSION`, notes or license file missing | A (`MISSING_EVIDENCE`); U for `SOURCE_TREE_VERSION` / `SOURCE_TREE_NOTES`; O | refused |
-   | Non-NFC or backslash path; duplicate member | A, O (parity) | `NON_NFC_PATH` / `UNSAFE_PATH` / `DUPLICATE_MEMBER` |
-   | Member count, member size, total size or compression ratio over the effective limits | A, O (parity) | `ARCHIVE_LIMIT` |
-   | Trailing non-zero data after the tar end-of-archive marker | A, O | `SOURCE_TREE_TRAILING` |
-   | Second gzip member; trailing bytes after the gzip trailer; bad CRC32/ISIZE | A, O | `SOURCE_TREE_GZIP` |
-   | Bad header checksum or ustar magic; partial end-of-archive marker; directory with non-zero size | A, O | `SOURCE_TREE_HEADER` |
-   | Missing, second or misplaced `g` record; extra global key; malformed or over-long pax record; duplicate pax key; `x` record with a non-`path` key | A, O | `SOURCE_TREE_PAX` |
-   | Contiguous (`7`), old-style (`\0`), GNU sparse (`S`) or GNU long-name (`L`/`K`) records; `GNU.sparse.*` keys | A, O | `SOURCE_TREE_MEMBER_TYPE` |
-   | Archive bytes changed after authentication (header-only edit; recompressed copy with an unchanged member manifest) | E | `SOURCE_TREE_REBIND` |
-   | `SHA256SUMS` replaced after authentication by different canonical bytes | E | `SOURCE_TREE_REBIND` |
-   | `asset_metadata` edited to match a recompressed archive (sealed record unchanged) | E | `SOURCE_TREE_REBIND` |
-   | Tree API entries edited so they no longer hash to `tag.tree` | E | `SOURCE_TREE_ROOT_HASH` |
-   | Hand-edited intent with correct input digests (other repository, commands, tag or prerelease) | E | `SOURCE_TREE_INTENT` |
-   | Selection hash not derived from the re-normalized intent | E | `SOURCE_TREE_SELECTION` |
-   | Roster `repository_id` or `prerelease` disagrees with the capture or the tagged `.rs9/` | R | roster refusal |
-   | Asset deleted and re-uploaded with identical bytes after pinning | R | roster refusal (asset ID) |
+   | Canonical archive (`tar.umask=0022`, `gzip -n`) | pass | pass |
+   | Canonical archive's `g` record, mode `0666` (also a unit test) | pass | pass |
+   | Archive built with the default umask (`0664`/`0775`) | E `SOURCE_TREE_MODE` | `SOURCE_TREE_MODE` |
+   | Lightweight tag (the generic core accepts an empty `tag_objects`) | E `SOURCE_TREE_TAG` | `--tag`: `SOURCE_TREE_TAG`; `--candidate`: n/a |
+   | Nested annotated tag (a tag of a tag) | E `SOURCE_TREE_TAG` | `--tag`: `SOURCE_TREE_TAG`; `--candidate`: n/a |
+   | Third release asset | E `SOURCE_TREE_ASSET_SET` | n/a |
+   | `SHA256SUMS`: uppercase hex; one-space `*` marker; BOM; blank line | A `CHECKSUM_FORMAT` | `CHECKSUM_FORMAT` |
+   | `SHA256SUMS`: two-space `*name` (parsed as a different name) | A `CHECKSUM_MISMATCH` | `CHECKSUM_MISMATCH` |
+   | `SHA256SUMS`: `./` prefix | A `UNSAFE_PATH` | `UNSAFE_PATH` |
+   | `SHA256SUMS`: duplicate line | A `DUPLICATE_CHECKSUM` | `DUPLICATE_CHECKSUM` |
+   | `SHA256SUMS`: self-entry | A `CHECKSUM_MISMATCH` | `CHECKSUM_MISMATCH` |
+   | `SHA256SUMS`: canonical line, wrong digest | A `CHECKSUM_MISMATCH` | `CHECKSUM_MISMATCH` |
+   | `SHA256SUMS`: CRLF; a second line naming another file; no final LF (all pass the generic parser) | E `SOURCE_TREE_CHECKSUMS` | `SOURCE_TREE_CHECKSUMS` |
+   | Archive made from a different commit | E `SOURCE_TREE_PAX` | `SOURCE_TREE_PAX` |
+   | A non-command member edited, added or removed (tree entries genuine) | E `SOURCE_TREE_ROOT_HASH` | `SOURCE_TREE_ROOT_HASH` |
+   | Archive built with `export-subst`, `export-ignore` or `core.autocrlf=true` | E `SOURCE_TREE_ROOT_HASH` | `SOURCE_TREE_ROOT_HASH` |
+   | Archive and `api/tree.json` entries both edited consistently, `sha` field unchanged | E `SOURCE_TREE_ROOT_HASH` | n/a |
+   | Genuine archive, a non-selected `api/tree.json` entry's blob edited, `sha` field unchanged | E `SOURCE_TREE_BLOB` | n/a |
+   | `api/tree.json` edited **after** authentication | E `INPUT_CHANGED` (sealed accessor) | n/a |
+   | Symlink in the tree with an in-root target (the generic core accepts it) | E `SOURCE_TREE_MEMBER_TYPE` | `SOURCE_TREE_MEMBER_TYPE` |
+   | Symlink with a target outside the root | A `UNSAFE_LINK` | `UNSAFE_LINK` |
+   | Hard-link member (crafted archive) | A `UNSAFE_LINK` | `UNSAFE_LINK` |
+   | Submodule (`git archive` emits an empty `0755` directory and `.gitmodules`) | E `SOURCE_TREE_ENTRY_TYPE` | `SOURCE_TREE_ENTRY_TYPE` |
+   | Extra executable file | E `SOURCE_TREE_EXECUTABLES` | `SOURCE_TREE_EXECUTABLES` |
+   | Declared command not executable (tree mode `100644`) | A `COMMAND_PATH` | `COMMAND_PATH` |
+   | `VERSION` present with the wrong content | E `SOURCE_TREE_VERSION` | `SOURCE_TREE_VERSION` |
+   | `VERSION`, notes or a license file absent from the tagged tree | A `MISSING_EVIDENCE` | `MISSING_EVIDENCE` |
+   | Non-NFC path in the tagged tree | A `NON_NFC_PATH` (tree-entry validation, before the archive) | `NON_NFC_PATH` |
+   | Backslash in a tagged tree path | A `UNSAFE_PATH` | `UNSAFE_PATH` |
+   | Non-NFC or backslash member in a crafted archive (clean tree) | A `NON_NFC_PATH` / `UNSAFE_PATH` | same |
+   | Duplicate member (crafted archive) | A `DUPLICATE_MEMBER` | `DUPLICATE_MEMBER` |
+   | Second root (crafted archive) | A `ARCHIVE_ROOT` | `ARCHIVE_ROOT` |
+   | Member count, member size, decompressed size or ratio over the effective limits | A `ARCHIVE_LIMIT` | `ARCHIVE_LIMIT` |
+   | Selected source file over the effective `source_bytes` | A `MISSING_EVIDENCE` | `MISSING_EVIDENCE` |
+   | Asset over the effective `asset_bytes` | A `MISSING_EVIDENCE` | `MISSING_EVIDENCE` |
+   | Sources plus assets over the effective `capture_bytes` | A `FETCH_LIMIT` | `FETCH_LIMIT` |
+   | Malformed first header (bad header checksum) | A `INVALID_ARCHIVE` | `INVALID_ARCHIVE` |
+   | Second `g` record followed only by the end-of-archive marker | A `INVALID_ARCHIVE` | `INVALID_ARCHIVE` |
+   | Later header with a bad checksum or bad ustar magic | E `SOURCE_TREE_HEADER` | `SOURCE_TREE_HEADER` |
+   | Missing or partial end-of-archive marker; directory with non-zero size | E `SOURCE_TREE_HEADER` | `SOURCE_TREE_HEADER` |
+   | Non-zero bytes after the end-of-archive marker | E `SOURCE_TREE_TRAILING` | `SOURCE_TREE_TRAILING` |
+   | Second gzip member; non-zero bytes after the gzip trailer; bad CRC32; bad ISIZE | E `SOURCE_TREE_GZIP` | `SOURCE_TREE_GZIP` |
+   | No `g` record; second `g` record followed by a member; `g` record with an extra key; malformed or over-long pax record; duplicate pax key; `x` record with a non-`path` key | E `SOURCE_TREE_PAX` | `SOURCE_TREE_PAX` |
+   | Record types `7`, `\0`, `S`, `L` or `K`; a `GNU.sparse.*` key | E `SOURCE_TREE_MEMBER_TYPE` | `SOURCE_TREE_MEMBER_TYPE` |
+   | Archive bytes changed **after** authentication (header-only edit; recompressed copy with an unchanged member manifest) | E `SOURCE_TREE_REBIND` | n/a |
+   | `SHA256SUMS` replaced **after** authentication with different canonical bytes | E `SOURCE_TREE_REBIND` | n/a |
+   | `asset_metadata` edited **after** authentication to match a recompressed archive (sealed record unchanged) | E `SOURCE_TREE_REBIND` | n/a |
+   | Hand-edited intent with correct input digests, changing a field authentication does not constrain (`project.summary`, or `prerelease = "allow"` on a non-prerelease release) | E `SOURCE_TREE_INTENT` | n/a |
+   | Caller selection whose `limits` differ from the selection compiled from the re-normalized intent | E `SOURCE_TREE_SELECTION` | n/a |
+   | Roster `repository_id` or `prerelease` disagrees with the capture or the tagged `.rs9/` | R roster refusal | n/a |
+   | Asset deleted and re-uploaded with identical bytes after pinning | R roster refusal (asset ID) | n/a |
 
-   **Parity requirement.** Every case marked both A and O must give the same
-   refusal at both layers, from the same rule function.
+   The generic-core codes in this table were confirmed by probes against the
+   current `rs9.archives.inspect_archive` and `rs9.release_core` helpers,
+   except the authentication-order rows (source, asset and aggregate bounds,
+   tree-entry validation). Those follow from reading `_authenticate_release`
+   and must be confirmed when the fixtures are built.
 
 4. **Offline captured-fixture authentication.** A recorded capture directory
    (`api/*.json` and `assets/`) for a synthetic release passes
@@ -771,46 +839,63 @@ receipts. Neither is reopened here.
     name resolves to exactly one annotated tag object, which points directly
     at the commit.
   - **What it runs, in order.** It does not fabricate a release capture to
-    reuse the evaluator. It calls the same snapshot-based rule functions as
-    the live pipeline, with local inputs:
-    1. **Configuration first.** Resolve the commit (`--candidate`, or the
-       tag's target in `--tag` mode). Read the `.rs9/` blobs from it,
-       validate and normalize them, and compile the selection, using the same
-       effective limits as intake. Those are the result of
-       `rs9.release_core.validate_selection` on the compiled selection: its
+    reuse the evaluator. After step 1 it runs the same steps as
+    `authenticate_release` followed by `evaluate_profile`, in the same
+    order, through the same functions, so that a case refused by both gets
+    the same code:
+    1. **Configuration (checker only).** Resolve the commit (`--candidate`,
+       or the tag's target in `--tag` mode). Read the `.rs9/` blobs from it,
+       validate and normalize them with the version derived from the tag
+       name, and compile the selection. The effective limits are the result
+       of `rs9.release_core.validate_selection` on that selection: its
        explicit `limits` merged over `DEFAULT_LIMITS`, exactly as
-       `authenticate_release` obtains them. Require the
-       tag name to equal the normalized release tag, and the two local file
-       names to equal the selected asset names. Command mappings and license
-       paths used below come from this normalized result.
-    2. **Snapshots.** Read both local files into bounded in-memory snapshots
-       under the effective `asset_bytes` limit.
-    3. **Checksums.** Require canonical `SHA256SUMS` bytes **and** equality
-       between their digest and the measured SHA-256 of the archive
-       snapshot. Canonical syntax with a wrong digest is refused.
-    4. **Generic archive inspection.** Run the generic inspector on the
-       archive snapshot with the selected asset row and the effective limits:
-       path safety (`NON_NFC_PATH`, `UNSAFE_PATH`), the single root, duplicate
-       members, privileged modes, links, member count, member size, total
-       decompressed size and compression ratio (`ARCHIVE_LIMIT`), and the
-       command policy (`COMMAND_PATH`).
-    5. **Tree.** Read the commit's tree with `git ls-tree -r -t -z
+       `authenticate_release` obtains them. Require the tag name to equal the
+       normalized release tag, and the two local file names to equal the
+       selected asset names. Source paths, command mappings and license paths
+       below come from this result. Configuration errors are refused here
+       first; the live pipeline meets them only at check 6, so these cases
+       have no parity requirement.
+    2. **Tree entries.** Read the commit's tree with `git ls-tree -r -t -z
        --full-tree <commit>`. `-t` is required, because without it the
-       directory entries that check 4 compares are missing. Recompute the
-       root tree hash from this listing and require it to equal the commit's
-       tree.
-    6. **Profile rules.** Apply the check 3 physical and logical rules, with
-       the global pax `comment` compared to the resolved commit, then the
-       check 4 tree equality and the check 5 layout rules against that
-       commit.
-  - **Shared functions.** The generic inspector and the profile's rule
-    functions take a verified in-memory snapshot, not a path. The live
-    pipeline calls them on the snapshot verified against the sealed record;
-    the checker calls them on its local snapshots. This needs an additive
-    change to the generic core: `inspect_selected_archive` today takes a
-    capture path (`release_core.py:351`). The parity cases in the
-    qualification table (layers A and O) test that both callers give the
-    same refusals.
+       directory entries that check 4 compares are missing. Validate every
+       entry path as authentication does (`NON_NFC_PATH`, `UNSAFE_PATH`), and
+       refuse duplicate paths (`TREE_MISMATCH`).
+    3. **Local inputs and bounds** (the shared local-input step):
+       - every selected source path must be a `100644` or `100755` blob in the
+         tree, no larger than the effective `source_bytes`. A missing or
+         oversized source is `MISSING_EVIDENCE`, as when authentication reads
+         it;
+       - read the archive and `SHA256SUMS` into bounded in-memory snapshots,
+         each no larger than the effective `asset_bytes`, otherwise
+         `MISSING_EVIDENCE`;
+       - count the source bytes, then each asset in name order, against the
+         effective `capture_bytes`, otherwise `FETCH_LIMIT`.
+    4. **Generic checksums.** Parse `SHA256SUMS` with the generic parser
+       (`CHECKSUM_FORMAT`, `UNSAFE_PATH`, `DUPLICATE_CHECKSUM`) and require
+       agreement with the measured archive SHA-256 (`CHECKSUM_MISMATCH`). A
+       canonical line with a wrong digest is refused here.
+    5. **Generic archive inspection.** Run the generic inspector on the
+       archive snapshot with the selected asset row and the effective limits:
+       path safety, the single root, duplicate members, privileged modes,
+       links, member count, member size, decompressed size and compression
+       ratio (`ARCHIVE_LIMIT`), and the command policy (`COMMAND_PATH`).
+    6. **Profile checks.** Check 1's local part in `--tag` mode; check 2's
+       canonical `SHA256SUMS` bytes; check 3's physical and logical rules,
+       with the global pax `comment` compared to the resolved commit; check 4
+       against the commit's tree, in check 4's order; then check 5.
+  - **Shared functions.** Each rule and bound in steps 2 to 6 is one function
+    that both callers use, taking in-memory bytes rather than a path:
+    - the tree-entry validation and the local-input bounds are factored out
+      of `_authenticate_release`. This is a behaviour-preserving refactor of
+      the generic core, gated by its existing tests;
+    - the generic inspector gains an entry point that takes a verified
+      snapshot. `inspect_selected_archive` takes a capture path today
+      (`release_core.py:351`), so this is an additive change;
+    - the live pipeline calls these functions on the snapshot verified
+      against the sealed record, and the checker calls them on its local
+      snapshots;
+    - the parity cases in the qualification table test that both callers
+      give the same refusals.
   - **What it does not run:** the GitHub asset inventory, the uploaded state
     and the GitHub `digest` agreement from check 2; the sealing of API data
     from check 1; and every comparison with a sealed release record, its

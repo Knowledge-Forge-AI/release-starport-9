@@ -178,6 +178,10 @@ RS9 cannot authenticate that release today:
     the size and SHA-256 in the sealed record row before parsing, never
     against the unsealed `asset_metadata` dictionary, because the capture
     directory is confined but not immutable (spec, check 3);
+  - the tree-entry validation and the source, asset and aggregate capture
+    bounds factored out of `_authenticate_release` into shared functions,
+    as a behaviour-preserving refactor, so the offline checker applies them
+    identically (spec, D8);
   - an RS9-owned raw reader for the gzip framing and the 512-byte tar
     headers, which Python's `tarfile` hides (spec, check 3).
   - an intake driver: no current entry point runs a non-desktop profile
@@ -266,8 +270,56 @@ RS9 cannot authenticate that release today:
 
   | Finding | Severity | Disposition |
   |---|---|---|
-  | R5 (completes R2 and D2-06): the offline checker skips the generic selection, path and archive checks | major | Accepted. The checker now normalizes configuration first, and derives the same effective limits as intake from `validate_selection`. It then runs the generic inspector (path safety, duplicates, member, size and ratio bounds, command policy) before the profile rules. The inspector and the profile rules take a verified in-memory snapshot, so both callers share them; this needs an additive change to `inspect_selected_archive`. Parity cases added for non-NFC and backslash paths, duplicate members and exceeded bounds. |
+  | R5 (completes R2 and D2-06): the offline checker skips the generic selection, path and archive checks | major | Accepted. The checker now normalizes configuration first, and derives the same effective limits as intake from `validate_selection`. It then runs the generic inspector (path safety, duplicates, member, size and ratio bounds, command policy) before the profile rules. The inspector and the profile rules take a verified in-memory snapshot, so both callers share them; this needs an additive change to `inspect_selected_archive`. Parity cases added for non-NFC and backslash paths, duplicate members and exceeded bounds. The source-file and aggregate capture bounds were still missing here; R7 below adds them. |
   | R6 (completes R4): every table row was required to refuse at the evaluator | minor | Accepted. Each case now names its layer: shared-rule unit, authentication pipeline, profile evaluator, roster and intake, or offline checker. It must refuse with its code at that layer only. Earlier generic refusals stay as documented, and crafted sealed captures never count as real authentication. Cases run by both the pipeline and the checker must give the same refusal. |
+
+- **Designated re-review: run on 18f6643.** The maintainer ran it on
+  2026-12-14 against the 01c03ba..18f6643 diff. It found D2-06, R2, R4, R5
+  and R6 partly met, with the remaining gaps raised as R7 and R8. It
+  confirmed that the new claims about `validate_selection`, `DEFAULT_LIMITS`
+  and the path-based `inspect_selected_archive` are correct. It recommended
+  revising before acceptance, with nothing blocking. Dispositions:
+
+  | Finding | Severity | Disposition |
+  |---|---|---|
+  | R7 (completes R5, R2 and D2-06): the offline checker obtained the effective limits but did not enforce `source_bytes` or `capture_bytes` | major | Accepted. D8 gains a shared local-input step. It bounds every selected source by `source_bytes` and each asset snapshot by `asset_bytes` (`MISSING_EVIDENCE`), and counts sources then assets against `capture_bytes` (`FETCH_LIMIT`), in authentication's order. Parity fixtures cover an oversized source file, an oversized asset and aggregate overflow. |
+  | R8 (completes R6 and R4): the grouped table rows conflicted with execution order | minor | Accepted. Every row is now one fixture with its mutation timing, its first refusal through the pipeline, and its offline-checker result. `./` gives `UNSAFE_PATH`; a malformed first header gives `INVALID_ARCHIVE`; symlinks (refused at check 3) are separate from submodules (check 4). A tree edit after authentication gives `INPUT_CHANGED`. The root-hash and tree-API cross-check cases use pre-authentication fixtures. |
+
+  **Further gaps of the same kind, found by the author's own audit** of the
+  table and D8 against the code, with probes of the generic inspector and
+  checksum parser. All are fixed in the same commit:
+
+  - **Check order.** The spec said checks 1 to 3 ran "during or immediately
+    after" authentication, which left their layer ambiguous. All seven
+    checks now run in `evaluate_profile` after authentication, so generic
+    refusals always come first.
+  - **The generic reader stops early.** It treats a malformed non-first
+    header as the end of the archive. It passes bad gzip trailers, second
+    gzip members, missing end markers, bad magic, special record types and
+    bad pax records. A malformation before a command member surfaces as
+    `COMMAND_PATH`. Raw-framing fixtures now sit after every command
+    member, and check 3 records this behaviour.
+  - **Order within check 4.** It was undefined, so an edited member could
+    give `SOURCE_TREE_BLOB` or `SOURCE_TREE_ROOT_HASH`. The order is now:
+    entry types, then the native root hash from the archive alone, then the
+    tree-API cross-check.
+  - **Tree-entry path validation.** Authentication validates every tree
+    path before reading the archive, so non-NFC and backslash tree paths
+    are refused there. D8 now runs the same validation and duplicate check.
+  - **D8 checksum order.** D8 now runs the generic checksum parse and
+    agreement before generic inspection, and the profile's canonical-bytes
+    rule after it, as the pipeline does.
+  - **Checksum variants split.** CRLF, a second line and no final LF pass
+    the generic parser and reach the profile. Uppercase hex, BOM, blank
+    lines and a one-space `*` give `CHECKSUM_FORMAT`. A two-space `*name` or
+    a self-entry gives `CHECKSUM_MISMATCH`; a duplicate line gives
+    `DUPLICATE_CHECKSUM`.
+  - **Check 6's version source.** Check 6 re-normalized with the version
+    "read from `VERSION`", which conflicted with check 5 testing `VERSION`.
+    It now uses the version derived from the tag.
+  - **Unconstrained fields.** The hand-edited-intent and selection-hash
+    fixtures now name fields that authentication does not itself constrain,
+    so they reach the profile.
 
   The designated review has not yet seen these last amendments.
 
