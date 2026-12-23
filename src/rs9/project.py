@@ -3,7 +3,7 @@ from pathlib import Path
 from rs9.adapters import validate_adapter
 from rs9.constants import ALLOWED_PROJECT_FILES, SCHEMA_PROJECT
 from rs9.errors import ContractError
-from rs9.fields import choice, read_toml, schema, strings, table, typed, unique_rows
+from rs9.fields import choice, parse_toml_bytes, read_toml_bytes, schema, strings, table, typed, unique_rows
 from rs9.releases import validate_releases
 from rs9.security import (validate_nfc_string, validate_repository, validate_safe_basename,
                           validate_safe_relative_posix_path, validate_slug,
@@ -33,11 +33,27 @@ def load_project(project_dir, *, input_hashes=None):
     for required in ("project.toml", "releases.toml"):
         if not (directory / required).is_file():
             raise ContractError("MISSING_REQUIRED_FILE", "Required tenant configuration is missing")
+    return load_project_files(_ProjectFileBytes({entry.name: entry for entry in directory.iterdir()}),
+                              input_hashes=input_hashes)
+
+
+class _ProjectFileBytes(dict):
+    """Read lazily so a preceding parse refusal still precedes later file I/O."""
+    def __getitem__(self, name):
+        return read_toml_bytes(super().__getitem__(name))
+
+
+def load_project_files(files, *, input_hashes=None):
+    """Validate tagged configuration snapshots using the ordinary project rules."""
+    if set(files) - ALLOWED_PROJECT_FILES:
+        raise ContractError("UNKNOWN_FILE", "Unknown or non-regular configuration entry")
+    if {"project.toml", "releases.toml"} - set(files):
+        raise ContractError("MISSING_REQUIRED_FILE", "Required tenant configuration is missing")
     documents = {}
-    for entry in sorted(directory.iterdir()):
-        documents[entry.name], digest = read_toml(entry)
+    for name in sorted(files):
+        documents[name], digest = parse_toml_bytes(files[name])
         if input_hashes is not None:
-            input_hashes[entry.name] = digest
+            input_hashes[name] = digest
     validate_project(documents["project.toml"])
     commands = {c["name"] for c in documents["project.toml"].get("commands", [])}
     validate_releases(documents["releases.toml"], commands)

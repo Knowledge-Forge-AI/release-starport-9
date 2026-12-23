@@ -7,4 +7,4 @@ assets = ["npm"]
 
 [[publish]]
 package = "main"
-destination = "npmjs"
+destination = "npm"

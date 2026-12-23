@@ -1892,6 +1892,13 @@ class NebularPyPIContractTests(unittest.TestCase):
             "src/rs9/evidence_profile_roles.py",
             "src/rs9/_archarm_support/successor_20261120.py",
             "src/rs9/_archarm_support/live.py",
+            # The configuration authority gate re-derives tagged intent (ADR 0023).
+            "src/rs9/tagged_configuration.py",
+            "src/rs9/normalizer.py",
+            "src/rs9/project.py",
+            "src/rs9/adapters.py",
+            "src/rs9/cross_validator.py",
+            "src/rs9/destinations.py",
         }
         for path in successors:
             self.assertEqual(closure_paths.count(path), 1)

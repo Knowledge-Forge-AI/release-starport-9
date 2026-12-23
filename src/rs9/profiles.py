@@ -42,6 +42,18 @@ def evidence_policy(normalized):
     return profile, evidence, roles
 
 
+def _payload_selection(asset, *, npm):
+    """Name the container the core inspects; the intent keeps the registry format.
+
+    An npm tarball is a gzip-compressed tar. Only the npm profiles, which check
+    its package layout, may select one.
+    """
+    row = {**asset, "command_policy": "npm-package-bin" if npm else "native-executable"}
+    if npm and asset.get("format") == "npm-tarball":
+        row["format"] = "tar.gz"
+    return row
+
+
 def selection_for_intent(normalized, *, include_configuration=False):
     profile, evidence, roles = evidence_policy(normalized)
     sources = set(TAURI_SOURCES if profile in {TAURI_PROFILE, TAURI_AUTHORITY_PROFILE} else ("package.json",))
@@ -60,7 +72,7 @@ def selection_for_intent(normalized, *, include_configuration=False):
         sources.add(normalized["desktop"]["icon"]["path"])
     return {"schema": "rs9.release-selection.v1alpha1", "repository": normalized["project"]["repository"],
             "tag": normalized["tag"], "prerelease": normalized["release"]["prerelease"],
-            "payload_assets": [{**asset, "command_policy": "npm-package-bin" if profile in {PACKAGE_PROFILE, CURRENT_PACKAGE_PROFILE} else "native-executable"}
+            "payload_assets": [_payload_selection(asset, npm=profile in {PACKAGE_PROFILE, CURRENT_PACKAGE_PROFILE})
                                for asset in normalized["assets"]], "evidence_assets": evidence["assets"],
             "checksums": evidence["checksums"], "source_paths": sorted(sources)}
 

@@ -29,6 +29,7 @@ Theme Forge LIVE1 is pending / not live. See the [candidate disposition](live1-c
 - [ADR 0005: Publication state, planner, and receipts](adr/0005-publication-state-planner-and-receipts.md) — Pure planner, observation derivation, evidence gates, revision allocation, receipts, and nine retry MUST rules.
 - [ADR 0006: LIVE1 gates and bootstrap](adr/0006-live-publisher-gates-and-bootstrap-tenants.md) — Mandatory adapter gates, reviewed local verifier authority and exact-generation configuration.
 - [ADR 0022 (Accepted 2026-12-14): ESA target and source-tree archive profile](adr/0022-esa-target-and-source-tree-archive-profile.md) — RS9 decision D2; admits ESA for intake only under a closed empty-role profile. D6 to D9 are decided.
+- [ADR 0023 (Accepted 2026-12-23): Theme Forge tagged configuration](adr/0023-tagged-configuration-ingestion-for-theme-forge.md) — Re-derived tenant intent, the `js-library` class and pinned intake for five releases.
 
 ## Implemented specifications
 
@@ -43,6 +44,7 @@ Theme Forge LIVE1 is pending / not live. See the [candidate disposition](live1-c
 - [LIVE1 policy and receipt v1alpha2](specs/rs9-live1-policy-receipt-v1alpha2.md) — Explicit migration and live-read authority.
 - [Qualification record v1alpha1](specs/rs9-qualification-record-v1alpha1.md) — Executed local verifier boundary; imported verdicts grant no authority.
 - [Bootstrap tenant v1alpha1](specs/rs9-bootstrap-tenant-v1alpha1.md) — Reviewed exception for these four releases only.
+- [Tagged intake v1alpha1](specs/rs9-tagged-intake-v1alpha1.md) — Intake of pinned releases from their own `.rs9/` files; grants no publication authority.
 
 ## Accepted, unimplemented specifications
 

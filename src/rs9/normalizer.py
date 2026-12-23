@@ -4,7 +4,7 @@ import unicodedata
 from rs9.constants import SCHEMA_NORMALIZED
 from rs9.cross_validator import resolve_targets
 from rs9.destinations import load_destinations
-from rs9.project import load_project
+from rs9.project import load_project, load_project_files
 from rs9.releases import safe_tag
 from rs9.security import validate_safe_basename, validate_version_string
 
@@ -72,6 +72,22 @@ def normalize(project_dir, destinations_path, version):
     tenant_hashes, destination_hashes = {}, {}
     project = load_project(project_dir, input_hashes=tenant_hashes)
     destinations = load_destinations(destinations_path, input_hashes=destination_hashes)
+    result = normalize_documents(project, destinations, version, tenant_hashes, destination_hashes)
+    return (json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def normalize_tagged_configuration(files, version):
+    """Normalize authenticated tenant bytes without inventing a destination."""
+    validate_version_string(version)
+    hashes = {}
+    project = load_project_files(files, input_hashes=hashes)
+    return normalize_documents(project, None, version, hashes, {})
+
+
+def normalize_documents(project, destinations, version, tenant_hashes, destination_hashes):
+    validate_version_string(version)
+    if destinations is None:
+        destination_hashes = {}
     result = project_semantics(project["project.toml"], version)
     release = project["releases.toml"]
     tag = release["release"]["tag"].replace("{version}", version)
@@ -86,7 +102,7 @@ def normalize(project_dir, destinations_path, version):
         result["release"]["evidence"] = {"profile": policy["profile"], "checksums": policy["checksums"],
                                            "assets": sorted(rows, key=lambda row: row["role"])}
     result["assets"] = sorted([normalized_asset(a, version) for a in release["assets"]], key=lambda a: a["id"])
-    result["targets"] = resolve_targets(project, destinations)
+    result["targets"] = resolve_targets(project, destinations) if destinations is not None else []
     result["evidence"] = {"inputs": [{"filename": filename, "sha256": digest}
                                     for filename, digest in sorted({**tenant_hashes, **destination_hashes}.items())]}
-    return (json.dumps(nfc_data(result), indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+    return nfc_data(result)

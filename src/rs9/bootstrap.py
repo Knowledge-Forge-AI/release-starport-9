@@ -124,3 +124,11 @@ def require_configuration_authority(capture, intent):
         matches = [row for row in inputs if row.get("filename") == path[len(".rs9/"):]]
         if len(matches) != 1 or matches[0].get("sha256") != digest(data):
             raise ContractError("RELEASE_CONFIG_BINDING", "Intent inputs must bind every tagged configuration file")
+    # Matching digests show which files an intent names, not that it came from them.
+    from rs9.profiles import selection_for_intent
+    from rs9.tagged_configuration import require_derived_intent
+    derived = require_derived_intent({path[len(".rs9/"):]: data for path, data in files.items()},
+                                     capture.record["release"]["tag"], intent)
+    if record_sha256(selection_for_intent(derived, include_configuration=True)) != capture.record["selection_sha256"]:
+        raise ContractError("RELEASE_CONFIG_DERIVATION", "Authenticated selection differs from the tagged configuration",
+                            details={"rule": "selection"})
