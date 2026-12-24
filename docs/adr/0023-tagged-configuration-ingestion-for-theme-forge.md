@@ -46,7 +46,7 @@ the way:
 3. **`js-library` is a product class with no distribution package.** It requires
    the Node runtime, the `npm-package-archive.v1alpha1` profile, and npm as the
    only adapter. It forbids commands, checks, launchers and a desktop entry. The
-   authenticated package must have no `bin` entry. Asking for its distribution
+   authenticated package must have no `bin` or `directories.bin` entry. Asking for its distribution
    architectures is refused. Only `theme-forge-odysseus` maps to it.
 
 4. **Odysseus and Burst use `npm-package-archive.v1alpha1`,** as Sail and Loom

@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 from urllib.parse import quote
 
+from rs9.archives import inspect_archive
 from rs9.bootstrap import require_configuration_authority
 from rs9.constants import ALLOWED_PROJECT_FILES
 from rs9.destinations import load_destinations
@@ -152,6 +153,31 @@ def _bind_expectations(capture, intent, expected):
         raise ContractError("TAGGED_RELEASE_MISMATCH", "Every selected release asset must be pinned")
 
 
+def _packaged_metadata(capture):
+    """Return package.json as npm would read it from the authenticated tarball."""
+    packaged = []
+
+    def visitor(path, data, mode):
+        if path == "package/package.json":
+            packaged.append(data)
+    (identity, path), = capture.archives.items()
+    if inspect_archive(path, {}, command_policy="npm-package-bin", on_file=visitor) != capture.manifests[identity]:
+        raise ContractError("INPUT_CHANGED", "Archive changed after core authentication")
+    return json.loads(packaged[0])
+
+
+def _bind_package(capture, intent, product_class, package):
+    """Bind an evaluated npm package to its tagged targets and product class."""
+    if any(row["name"] != package["name"] for row in intent["targets"] if row["adapter"] == "npm"):
+        raise ContractError("PACKAGE_IDENTITY", "Tagged npm publication names a different package")
+    if product_class == JS_LIBRARY:
+        # npm also installs every file in directories.bin as a command.
+        directories = _packaged_metadata(capture).get("directories")
+        if package["undeclared_bins"] or (isinstance(directories, dict) and "bin" in directories):
+            raise ContractError("PRODUCT_CLASS", "A library package must not install commands",
+                                details={"packaging_class": product_class})
+
+
 def run_tagged_intake(expected, output, destinations, *, client=None):
     """Capture, authenticate and evaluate one admitted release into empty scratch."""
     client = client or PublicClient()
@@ -180,11 +206,13 @@ def run_tagged_intake(expected, output, destinations, *, client=None):
         stage = "profile"
         if not pending:
             profile = evaluate_profile(capture, expected["evidence_profile"], intent)
-            if product_class == JS_LIBRARY and profile["sections"]["package"]["undeclared_bins"]:
-                raise ContractError("PRODUCT_CLASS", "A library package must not install commands",
-                                    details={"packaging_class": product_class})
+            if "package" in profile["sections"]:
+                _bind_package(capture, intent, product_class, profile["sections"]["package"])
     except ContractError as error:
         raise error.with_details(project=expected["project"], stage=stage) from None
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        raise ContractError("INVALID_EVIDENCE", "Fetched evidence does not satisfy its schema",
+                            details={"project": expected["project"], "stage": stage}) from None
     result = {"schema": "rs9.tagged-intake.v1alpha1", "project": expected["project"], "product_class": product_class,
               "status": "pending" if pending else "authenticated", "pending": pending,
               "intent_sha256": record_sha256(intent), "release_record": capture.record,

@@ -123,6 +123,39 @@ class IntakeTests(Scratch):
         release = library()
         release.package["bin"] = {"surprise": "./package.json"}
         self.refuses("PRODUCT_CLASS", self.run_release, release)
+        directory = library()
+        directory.package["directories"] = {"bin": "./tools"}
+        self.refuses("PRODUCT_CLASS", self.run_release, directory, "directory")
+        harmless = library()
+        harmless.package["directories"] = {"doc": "./docs"}
+        self.assertEqual(self.run_release(harmless, "harmless")["status"], "authenticated")
+
+    def test_publication_must_name_the_packaged_package(self):
+        for index, release in enumerate((library(), command_line())):
+            with self.subTest(release.project):
+                release.files["npm.toml"] = release.files["npm.toml"].replace(
+                    ("/" + release.project).encode(), b"/some-other-package")
+                self.refuses("PACKAGE_IDENTITY", self.run_release, release, str(index))
+
+    def test_malformed_evidence_refuses_one_release_without_a_crash(self):
+        def edit(marker, change):
+            def apply(expected, client):
+                url = next(url for url in client.routes if marker in url)
+                document = json.loads(client.routes[url])
+                change(document)
+                client.routes[url] = canonical(document)
+            return apply
+        cases = {"configuration": edit("/git/trees/", lambda row: row["tree"].insert(0, None)),
+                 "capture": edit("/releases/tags/", lambda row: row.pop("assets"))}
+        for stage, change in cases.items():
+            with self.subTest(stage):
+                error = self.refuses("INVALID_EVIDENCE", self.run_release, library(), stage, change=change)
+                self.assertEqual(error.details, {"project": "theme-forge-odysseus", "stage": stage})
+        nameless = library()
+        with patch.object(tagged_intake, "capture_supplemental", side_effect=ContractError("NPM_IDENTITY", "Tagged npm name required")), \
+                patch.object(tagged_intake, "json_evidence", return_value={}):
+            error = self.refuses("INVALID_EVIDENCE", self.run_release, nameless, "nameless")
+        self.assertEqual(error.details["stage"], "supplemental")
 
     def test_only_a_wrapper_missing_from_npm_is_pending(self):
         npm = "https://registry.npmjs.org/@knowledge-forge-ai%2Ftheme-forge-odysseus"

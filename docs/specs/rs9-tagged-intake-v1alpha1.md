@@ -49,9 +49,13 @@ must be one annotated tag object. A selected asset without a pin is refused.
 5. Re-derive the intent from the authenticated bytes (below).
 6. Compare the capture with the pins.
 7. For Nebular, capture the npm wrapper.
-8. Evaluate the evidence profile and write `summary/tagged-intake.json`.
+8. Evaluate the evidence profile. For an npm profile, every tagged npm target must
+   name the package in the tarball (`PACKAGE_IDENTITY`).
+9. Write `summary/tagged-intake.json`.
 
 Bytes read in step 1 are provisional. Nothing relies on them until step 5.
+Fetched data that lacks an expected field refuses that release (`INVALID_EVIDENCE`);
+the remaining projects still run.
 
 ## Re-derivation
 
@@ -77,8 +81,9 @@ must have no targets.
 
 `js-library` requires the Node runtime, `npm-package-archive.v1alpha1`, and npm as
 the only adapter. Commands, checks, launchers and a desktop entry are refused, and
-so is a `bin` entry in the authenticated package (`PRODUCT_CLASS`). It has no
-distribution architectures (`UNSUPPORTED_PLATFORM`).
+so is a `bin` or `directories.bin` entry in the authenticated package, because npm
+installs commands from both (`PRODUCT_CLASS`). It has no distribution architectures
+(`UNSUPPORTED_PLATFORM`).
 
 ## Result
 
