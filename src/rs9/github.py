@@ -30,6 +30,22 @@ REQUEST_CLASSES = {
 }
 
 
+# HTTP 429 asks the client to come back later. No other failure is retried.
+RATE_LIMIT_DELAYS = (5, 20, 60)
+MAX_RETRY_AFTER = 120
+
+
+def _rate_limit_delay(error, attempt):
+    """Return the seconds to wait before another attempt, or None to give up."""
+    if error.code != 429 or attempt >= len(RATE_LIMIT_DELAYS):
+        return None
+    value = error.headers.get("Retry-After") if error.headers else None
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,9}", value.strip()):
+        return RATE_LIMIT_DELAYS[attempt]
+    requested = int(value)
+    return max(requested, RATE_LIMIT_DELAYS[attempt]) if requested <= MAX_RETRY_AFTER else None
+
+
 def validate_https(url):
     try:
         parsed = urlsplit(url)
@@ -158,6 +174,21 @@ class PublicClient:
         self.receipts = []
 
     def get(self, url, *, request_class, limit=16 * 1024 * 1024, expected_size=None, no_redirect=False):
+        """Fetch one public resource, waiting out a bounded number of rate limits.
+
+        Every attempt repeats all origin, redirect and size checks.
+        """
+        attempt = 0
+        while True:
+            delay, data = self._attempt(url, attempt, request_class=request_class, limit=limit,
+                                        expected_size=expected_size, no_redirect=no_redirect)
+            if delay is None:
+                return data
+            time.sleep(delay)
+            attempt += 1
+
+    def _attempt(self, url, attempt, *, request_class, limit, expected_size, no_redirect):
+        """Return ``(None, data)``, or ``(delay, None)`` for a rate limit worth waiting out."""
         trace = {"operation": request_class, "redirect_hops": 0}
         try:
             trace["host"] = _origin(url, request_class)
@@ -180,12 +211,15 @@ class PublicClient:
                 self.receipts.append({"url": _receipt_url(url), "final_url": _receipt_url(final), "status": 200,
                                       "operation": request_class, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
                                       "collected_at": datetime.now(timezone.utc).isoformat()})
-                return data
+                return None, data
         except ContractError as error:
             raise error.with_details(**trace) from None
         except HTTPError as error:
             status = error.code
+            delay = _rate_limit_delay(error, attempt)
             error.close()  # Never read or retain an arbitrary error body.
+            if delay is not None:
+                return delay, None
             raise ContractError("FETCH_FAILED", "Public evidence HTTP failure",
                                 details={**trace, "http_status": status, "reason": "http-status"}) from None
         except (URLError, OSError, http.client.HTTPException) as error:

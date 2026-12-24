@@ -64,6 +64,13 @@ A selection document instructs `release_core` which assets and source files to c
 8. `limits`: Optional dictionary that may only **narrow** core default limits.
 9. `command_policy`: Optional additive field on payload assets (`"native-executable"` or `"npm-package-bin"`, defaulting to `"native-executable"`). Closed validation is enforced by `rs9.command_policies`. Unknown policies are refused; `evaluate_profile` refuses profile/policy disagreement. If `"npm-package-bin"` is specified, declaring native launchers is rejected.
 
+### Rate limits
+
+`rs9.github` retries only HTTP 429. It waits at least 5, 20 and then 60 seconds, or
+longer if `Retry-After` asks for up to 120 seconds, and makes at most four attempts.
+A longer `Retry-After` refuses at once. Every attempt repeats the origin, redirect and
+size checks. Any other HTTP or transport failure refuses on the first attempt.
+
 ## Release record schema (`rs9.release-record.v1alpha1`)
 
 The release record emitted by `authenticate_release` contains the complete audit identity of the captured release:
