@@ -29,7 +29,7 @@ name = "@example/my-app"
 assets = ["app-bin"]
 [[publish]]
 package = "registry"
-destination = "npmjs"
+destination = "npm"
 '''
         routing = '''schema = "rs9.destinations.v1alpha1"
 [[destinations]]
@@ -39,7 +39,7 @@ mode = "direct"
 platforms = ["x86_64-linux"]
 status = "illustrative"
 [[destinations]]
-id = "npmjs"
+id = "npm"
 adapter = "npm"
 mode = "direct"
 platforms = ["x86_64-linux", "aarch64-linux", "aarch64-darwin"]
@@ -55,7 +55,7 @@ status = "illustrative"
             targets = {t["destination"]: t for t in manifest["targets"]}
             self.assertEqual(targets["hosted-pacman"]["effective-platforms"], ["x86_64-linux"])
             self.assertEqual(targets["hosted-pacman"]["ecosystem-architectures"], ["x86_64"])
-            self.assertEqual(targets["npmjs"]["effective-platforms"],
+            self.assertEqual(targets["npm"]["effective-platforms"],
                              ["aarch64-darwin", "aarch64-linux", "x86_64-linux"])
             self.assertEqual(manifest["assets"][0]["format"], "npm-tarball")
             self.assertEqual({tuple(t["assets"]) for t in targets.values()}, {("app-bin",)})

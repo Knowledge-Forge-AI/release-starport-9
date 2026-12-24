@@ -1,0 +1,244 @@
+{
+  "schema": "rs9.tagged-release-expectations.v1alpha1",
+  "projects": [
+    {
+      "project": "theme-forge-odysseus",
+      "product_class": "js-library",
+      "evidence_profile": "npm-package-archive.v1alpha1",
+      "version": "0.1.0",
+      "repository": "Knowledge-Forge-AI/theme-forge-odysseus",
+      "repository_id": 1491843797,
+      "tag": "v0.1.0",
+      "tag_object": "2a11cd4dfb973d9f536ef34ace529f1493367514",
+      "release_id": 482256725,
+      "commit": "83fc9d666a93cc9a772da042a5d4eb4e897aa43d",
+      "tree": "ad52497e682e95e0655aaf29636060834db3473d",
+      "immutable": false,
+      "published_at": "2026-12-14T20:31:21Z",
+      "contains_rs9": true,
+      "truncated": false,
+      "assets": [
+        {
+          "id": 881606145,
+          "name": "NOTICE",
+          "size": 596,
+          "sha256": "58a7987b7c545b8e1937333424a527879dda0bc2d82c34a17857c5e073f772e5"
+        },
+        {
+          "id": 881606157,
+          "name": "PROVENANCE.json",
+          "size": 434,
+          "sha256": "970d156aa5db805e7b78905f0c411e4b4c60ff1a70f049e1997c679e6a153804"
+        },
+        {
+          "id": 881606149,
+          "name": "SHA256SUMS",
+          "size": 271,
+          "sha256": "b634a729a3086b02b8c63431c2a01332ba90a51ab79ce52a528189476f9f4b2b"
+        },
+        {
+          "id": 881606142,
+          "name": "knowledge-forge-ai-theme-forge-odysseus-0.1.0.tgz",
+          "size": 145359,
+          "sha256": "4adbe61f4ccc39550102bb9a6aa6f225cb13ad198ed4e1134251d7b02ea96034"
+        }
+      ]
+    },
+    {
+      "project": "theme-forge-solar-sail",
+      "product_class": "pure-js-cli",
+      "evidence_profile": "npm-package-archive.v1alpha1",
+      "version": "0.4.0",
+      "repository": "Knowledge-Forge-AI/theme-forge-solar-sail",
+      "repository_id": 1374611333,
+      "tag": "v0.4.0",
+      "tag_object": "c8a25c98969eb8e66e671d140c142532084f1ee1",
+      "release_id": 482324630,
+      "commit": "19a9f5b52b7fdda6ef069f71b6dd7690fd1726ab",
+      "tree": "172a8c8544e6dfd0ef205f381248575ba06da429",
+      "immutable": false,
+      "published_at": "2026-12-14T21:30:17Z",
+      "contains_rs9": true,
+      "truncated": false,
+      "assets": [
+        {
+          "id": 881839253,
+          "name": "NOTICE",
+          "size": 602,
+          "sha256": "eff05b5c04e18b0d12d6ddf523fddc4d39c0d9af6349f6fd126519e523dba942"
+        },
+        {
+          "id": 881839238,
+          "name": "PROVENANCE.json",
+          "size": 1872,
+          "sha256": "092921b3f6d9c2b79f7ca81fc2d672e6fb330ea39f434f4ce169565695c9cbdf"
+        },
+        {
+          "id": 881839252,
+          "name": "SHA256SUMS",
+          "size": 1029,
+          "sha256": "63576468d774636abe572cc6561ea21bced5686247819eb82243c4966c240808"
+        },
+        {
+          "id": 881839240,
+          "name": "knowledge-forge-ai-theme-forge-solar-sail-0.4.0.tgz",
+          "size": 178296,
+          "sha256": "073ece9cb150e44dba4f8e592efa9baa860db41e2be2a16cf56d9fc9f8a62aa7"
+        }
+      ]
+    },
+    {
+      "project": "theme-forge-stellar-loom",
+      "product_class": "pure-js-cli",
+      "evidence_profile": "npm-package-archive.v1alpha1",
+      "version": "0.6.0",
+      "repository": "Knowledge-Forge-AI/theme-forge-stellar-loom",
+      "repository_id": 1361513719,
+      "tag": "v0.6.0",
+      "tag_object": "c3080603a5c8a9f40777ac71956e487689400d82",
+      "release_id": 482324796,
+      "commit": "7550b34715917db27af65158593d443cb4727fd7",
+      "tree": "dd8fafeec7bddc0ae9e59784701d5bbc1c3934f3",
+      "immutable": false,
+      "published_at": "2026-12-14T21:30:26Z",
+      "contains_rs9": true,
+      "truncated": false,
+      "assets": [
+        {
+          "id": 881839849,
+          "name": "NOTICE",
+          "size": 608,
+          "sha256": "a7cef97febccf21c5db0854d09806c2b42ed526190d0ef3fd39d877de53a1a0a"
+        },
+        {
+          "id": 881839860,
+          "name": "PROVENANCE.json",
+          "size": 1880,
+          "sha256": "71b06107825e278154e411f2d9baca07e0b9b5017ab943c6669c8f2e8b68fbbd"
+        },
+        {
+          "id": 881839861,
+          "name": "SHA256SUMS",
+          "size": 1033,
+          "sha256": "5d2c862541542ccce6abf4d7f6b2f2002dbbb1ecdbfc88cb4f9251c0dac01986"
+        },
+        {
+          "id": 881839852,
+          "name": "knowledge-forge-ai-theme-forge-stellar-loom-0.6.0.tgz",
+          "size": 354755,
+          "sha256": "1b9a859af40e9d6b56019431dee7fdf70e0ad8abad71ee40811268197e969d91"
+        }
+      ]
+    },
+    {
+      "project": "theme-forge-stellar-burst",
+      "product_class": "native-node-cli",
+      "evidence_profile": "npm-package-archive.v1alpha1",
+      "version": "0.8.0",
+      "repository": "Knowledge-Forge-AI/theme-forge-stellar-burst",
+      "repository_id": 1342490027,
+      "tag": "v0.8.0",
+      "tag_object": "7d6a6e8ae17b2776e92f99758044199624412dc7",
+      "release_id": 482324991,
+      "commit": "99820d79839d752f31c49b500da4af8b8947a7b3",
+      "tree": "258c36e1d38378cffb2f40efb00c7876d67bfe08",
+      "immutable": false,
+      "published_at": "2026-12-14T21:30:36Z",
+      "contains_rs9": true,
+      "truncated": false,
+      "assets": [
+        {
+          "id": 881840524,
+          "name": "NOTICE",
+          "size": 812,
+          "sha256": "743d1eeec44d7ec520366ba4764e1a5f2ed3a3df1ceabaf712ac49e2b3acb36c"
+        },
+        {
+          "id": 881840527,
+          "name": "PROVENANCE.json",
+          "size": 2406,
+          "sha256": "3b20aaf3fadc466a7bd780c147acca47448cf929d469ed2e640af2e3b639e2a8"
+        },
+        {
+          "id": 881840525,
+          "name": "SHA256SUMS",
+          "size": 1354,
+          "sha256": "23f5659d0036be8854619a415e422828ff07060375f782f69514761ab483600b"
+        },
+        {
+          "id": 881840523,
+          "name": "knowledge-forge-ai-theme-forge-stellar-burst-0.8.0.tgz",
+          "size": 777048,
+          "sha256": "c14ad7c1241381045aec91bb99ea8506e4f92c5df05cec247bb7bb1b7ae7cbe8"
+        }
+      ]
+    },
+    {
+      "project": "theme-forge-nebular-fusion",
+      "product_class": "native-desktop",
+      "evidence_profile": "tauri-desktop-archive.v1alpha1",
+      "version": "0.9.0",
+      "repository": "Knowledge-Forge-AI/theme-forge-nebular-fusion",
+      "repository_id": 1358643872,
+      "tag": "v0.9.0",
+      "tag_object": "cd79a52df454154b61166a3a0190c2d401e84c6f",
+      "release_id": 482617459,
+      "commit": "403775c68e301a3e39d5cb54a1be0cf8851f7b32",
+      "tree": "a3b011e2fc40b82f7bad2c57a6bcd7f33f4aa461",
+      "immutable": false,
+      "published_at": "2026-12-15T03:09:39Z",
+      "contains_rs9": true,
+      "truncated": false,
+      "assets": [
+        {
+          "id": 883007312,
+          "name": "PROVENANCE.json",
+          "size": 6998,
+          "sha256": "16ae6a25a7d1ab698039aeefd0044a94d3183e2d0a51fdd1e4aecb4607b51d63"
+        },
+        {
+          "id": 883007309,
+          "name": "SHA256SUMS",
+          "size": 1961,
+          "sha256": "98bfc50c69165631d51102915fc0f69c9653136d27292fcf769f247b1c1defc6"
+        },
+        {
+          "id": 883007308,
+          "name": "THIRD_PARTY_NOTICES.md",
+          "size": 138349,
+          "sha256": "1985367904a983c3b3166d56d2308ab5c16fcf351448925f494720c96c213e6b"
+        },
+        {
+          "id": 883007315,
+          "name": "knowledge-forge-ai-theme-forge-nebular-fusion-0.9.0.tgz",
+          "size": 22768,
+          "sha256": "f7efe5feb8b397e27661f8a180ee57f7a9b18c8c2cad391504cd43da3ba6e36d"
+        },
+        {
+          "id": 883007448,
+          "name": "nebular.spdx.json",
+          "size": 73062,
+          "sha256": "4a58d913dbb36b4e3e2fb0a5a3200e30757721f5130fbf4d4549f0b5988efe87"
+        },
+        {
+          "id": 883007515,
+          "name": "theme-forge-nebular-fusion-v0.9.0-aarch64-apple-darwin.app.tar.gz",
+          "size": 51539103,
+          "sha256": "be6a2d2a9997bb630ed4788fd509963b4aa74d0b28f0913b824f3649c0119eb8"
+        },
+        {
+          "id": 883007523,
+          "name": "theme-forge-nebular-fusion-v0.9.0-aarch64-unknown-linux-gnu.tar.gz",
+          "size": 58813760,
+          "sha256": "8c80f6fe576ad42d847f7e0577baed069bec2f230f131241aabedde252c831eb"
+        },
+        {
+          "id": 883009539,
+          "name": "theme-forge-nebular-fusion-v0.9.0-x86_64-unknown-linux-gnu.tar.gz",
+          "size": 58621787,
+          "sha256": "48643c1026e04440a26c9ad6afa28dcc3cb71d1d969f17374ab77b67fb419444"
+        }
+      ]
+    }
+  ]
+}

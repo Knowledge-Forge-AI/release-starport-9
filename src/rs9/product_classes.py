@@ -7,6 +7,7 @@ from typing import Mapping, NamedTuple
 
 from rs9.current_generation import CURRENT_GENERATION, GENERATIONS, HISTORICAL_GENERATION
 from rs9.errors import ContractError
+from rs9.evidence_profile_roles import PACKAGE_PROFILE
 
 class NativePackagingMapping(NamedTuple):
     family: str
@@ -102,6 +103,9 @@ def resolve_qualification_scope(key: str) -> str:
 PURE_JS_CLI: str = "pure-js-cli"
 NATIVE_NODE_CLI: str = "native-node-cli"
 NATIVE_DESKTOP: str = "native-desktop"
+# A library installs no command, so RS9 builds no distribution package for it
+# (ADR 0023). It is a product class but not a packaging class.
+JS_LIBRARY: str = "js-library"
 
 ALL_PACKAGING_CLASSES: frozenset[str] = frozenset({
     PURE_JS_CLI,
@@ -115,6 +119,7 @@ _RAW_PRODUCT_PACKAGING_CLASSES: dict[str, str] = {
     "theme-forge-solar-sail": PURE_JS_CLI,
     "theme-forge-stellar-burst": NATIVE_NODE_CLI,
     "theme-forge-nebular-fusion": NATIVE_DESKTOP,
+    "theme-forge-odysseus": JS_LIBRARY,
 }
 
 PRODUCT_PACKAGING_CLASSES: Mapping[str, str] = types.MappingProxyType(
@@ -148,6 +153,30 @@ def is_native_node_cli(product_id: str) -> bool:
 def is_native_desktop(product_id: str) -> bool:
     """True if product is classified as native-desktop."""
     return get_product_class(product_id) == NATIVE_DESKTOP
+
+
+def is_js_library(product_id: str) -> bool:
+    """True if product is classified as js-library."""
+    return get_product_class(product_id) == JS_LIBRARY
+
+
+def require_class_contract(intent: dict) -> str:
+    """Require a normalized intent to fit its product's class; return the class."""
+    product_class = get_product_class(intent["project"]["id"])
+    commands = intent["commands"]
+    if product_class == JS_LIBRARY:
+        filenames = {row["filename"] for row in intent["evidence"]["inputs"]}
+        valid = (not commands and not intent["checks"] and "desktop" not in intent
+                 and not any(asset["commands"] or asset.get("launchers") for asset in intent["assets"])
+                 and intent.get("runtime", {}).get("kind") == "node"
+                 and intent["release"].get("evidence", {}).get("profile") == PACKAGE_PROFILE
+                 and filenames <= {"project.toml", "releases.toml", "npm.toml", "destinations.toml"})
+    else:
+        valid = bool(commands) and ("desktop" in intent) == (product_class == NATIVE_DESKTOP)
+    if not valid:
+        raise ContractError("PRODUCT_CLASS", "Tenant configuration does not fit its product class",
+                            details={"packaging_class": product_class})
+    return product_class
 
 
 def is_native_product(product_id: str) -> bool:
@@ -220,6 +249,9 @@ def supported_architectures(
             f"Unsupported packaging adapter: {adapter}",
             details={"product": product_id},
         )
+    if p_class not in _SUPPORTED_ARCHITECTURES[adapter_key]:
+        raise ContractError("UNSUPPORTED_PLATFORM", "Product class has no distribution packages",
+                            details={"product": product_id})
     if generation == CURRENT_GENERATION:
         override = _CURRENT_GENERATION_OVERRIDES.get(adapter_key, {}).get(p_class)
         if override is not None:

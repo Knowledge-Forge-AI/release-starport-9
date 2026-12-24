@@ -51,7 +51,8 @@ status = "illustrative"
 repository = "Knowledge-Forge-AI/homebrew-tap"
 
 [[destinations]]
-id = "npmjs"
+# Tenant npm.toml files publish to this ID. npm stays observe-only (ADR 0006).
+id = "npm"
 adapter = "npm"
 mode = "direct"
 platforms = ["x86_64-linux", "aarch64-linux", "x86_64-darwin", "aarch64-darwin"]

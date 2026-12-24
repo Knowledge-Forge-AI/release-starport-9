@@ -73,7 +73,11 @@ class CloseoutAuthorityTests(unittest.TestCase):
         with self.assertRaises(ContractError):
             require_release_configuration(incomplete)
         capture = authenticate_release(selection_for_intent(intent, include_configuration=True), self.root)
-        require_configuration_authority(capture, intent)
+        # Correct digests of files that configure nothing grant no authority
+        # (ADR 0023). test_tagged_intake covers acceptance of real configuration.
+        with self.assertRaises(ContractError) as caught:
+            require_configuration_authority(capture, intent)
+        self.assertEqual(caught.exception.code, "MISSING_REQUIRED_KEY")
         intent["evidence"]["inputs"][0]["sha256"] = "0" * 64
         with self.assertRaises(ContractError) as caught:
             require_configuration_authority(capture, intent)

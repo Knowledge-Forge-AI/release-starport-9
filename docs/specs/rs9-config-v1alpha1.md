@@ -86,6 +86,8 @@ There are no shell, hook, script, credential, digest or revision fields.
 Asset names are basenames, not URLs or paths. The only platform vocabulary is
 `x86_64-linux`, `aarch64-linux`, `x86_64-darwin`, `aarch64-darwin`, or exactly
 `["any"]`. Ambiguous overlapping assets for the same command fail.
+For the npm evidence profiles, release selection reads an `npm-tarball` as a
+`tar.gz` container; the normalized intent keeps `npm-tarball`.
 
 Optional `launchers` maps an asset command to an upstream archive-owned shim.
 It must be nonempty when present, name only this asset's mapped commands and use
@@ -149,6 +151,9 @@ An operator-supplied file outside `.rs9/` has
 - optional `repository` (`Owner/Repo`);
 - optional `profile = "aur"` only for pacman projection destinations (propagated to normalized targets).
 
+The npm registry's destination ID is `npm`. It is observe-only
+([ADR 0006](../adr/0006-live-publisher-gates-and-bootstrap-tenants.md)).
+
 This is routing validation, not a production destination registry. No trust,
 secrets, credential references, suites or authentication are interpreted yet.
 With destinations supplied, unknown references, mismatched adapters and empty
@@ -181,7 +186,9 @@ two-space indentation, LF and final newline are canonical.
 Identical bytes and arguments produce identical complete output. Formatting or
 table-order changes preserve semantic output while necessarily changing raw
 input hashes. The result is a planning manifest, not an authenticated release
-lock, publication receipt or successful qualification claim.
+lock, publication receipt or successful qualification claim. During release
+authentication RS9 derives the intent again from the tagged bytes and refuses one
+that differs ([tagged intake](rs9-tagged-intake-v1alpha1.md)).
 
 Errors expose stable codes without echoing untrusted values. Missing/unknown
 files or keys, schema/type errors, malformed templates, unsafe paths,

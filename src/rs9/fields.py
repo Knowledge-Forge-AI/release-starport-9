@@ -60,7 +60,7 @@ def unique_rows(rows, key):
         raise ContractError("DUPLICATE_IDENTIFIER", "Duplicate entity identifier")
 
 
-def read_toml(path):
+def read_toml_bytes(path):
     path = Path(path)
     if path.is_symlink():
         raise ContractError("SYMLINK_REJECTED", "Configuration cannot be a symlink")
@@ -69,12 +69,21 @@ def read_toml(path):
     if not path.is_file():
         raise ContractError("INVALID_FILE", "Configuration must be a regular file")
     try:
-        raw = path.read_bytes()
+        return path.read_bytes()
+    except OSError:
+        raise ContractError("INPUT_UNREADABLE", "Configuration cannot be read") from None
+
+
+def read_toml(path):
+    return parse_toml_bytes(read_toml_bytes(path))
+
+
+def parse_toml_bytes(raw):
+    """Parse a captured configuration with the filesystem parser's rules."""
+    try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         raise ContractError("INVALID_ENCODING", "Configuration must be UTF-8") from None
-    except OSError:
-        raise ContractError("INPUT_UNREADABLE", "Configuration cannot be read") from None
     scan_for_credentials(text)
     try:
         doc = tomllib.loads(text)
